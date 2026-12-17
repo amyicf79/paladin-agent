@@ -3,9 +3,9 @@
 
 class AdapterFactory:
     _registry = {
-        "deepseek": "paladin.adapters.deepseek.DeepSeekAdapter",
-        "ollama": "paladin.adapters.ollama.OllamaAdapter",
-        "qwen": "paladin.adapters.qwen.QwenAdapter",
+        "deepseek": "paladin.orchestration.adapters.deepseek.DeepSeekAdapter",
+        "ollama": "paladin.orchestration.adapters.ollama.OllamaAdapter",
+        "qwen": "paladin.orchestration.adapters.qwen.QwenAdapter",
     }
     @classmethod
     def create(cls, provider, config):

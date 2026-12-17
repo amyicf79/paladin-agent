@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import List, Optional, Dict, Tuple
 from dataclasses import dataclass, field
 
-from agent_bid import AgentBid, collect_bids
+from paladin.orchestration.agent_bid import AgentBid, collect_bids
 
 
 MELTDOWN_THRESHOLD = 3   # 连续失败 N 次触发熔断
@@ -97,7 +97,7 @@ class MarketScheduler:
 
         # 5. 如果有仲裁器且有多个候选，仲裁决定
         if arbiter and len(scored) > 1:
-            from multi_agent_arbiter import AgentProposal
+            from paladin.orchestration.multi_agent_arbiter import AgentProposal
             proposals = [
                 AgentProposal(
                     agent_name=b.agent_name,
@@ -118,7 +118,7 @@ class MarketScheduler:
 
         # v3.3: 自适应 ε 校准（数据≥50条后自动调优）
         try:
-            from adaptive_epsilon import apply_epsilon
+            from paladin.gating.adaptive_epsilon import apply_epsilon
             apply_epsilon(self)
         except Exception:
             pass

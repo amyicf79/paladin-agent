@@ -33,8 +33,8 @@ class CascadeScheduler:
     def _lazy_load(self):
         if self._governance is not None:
             return
-        from env_classifier import EnvironmentClassifier
-        from adaptive_governance import get_governance
+        from paladin.gating.env_classifier import EnvironmentClassifier
+        from paladin.gating.adaptive_governance import get_governance
         self._classifier = EnvironmentClassifier()
         self._governance = get_governance()
 
@@ -58,7 +58,7 @@ class CascadeScheduler:
     def _quality_ok(recent: List[dict]) -> bool:
         """信号质量检查: 调用标准化 DataQualityGate"""
         try:
-            from quality_gate import score
+            from paladin.gating.quality_gate import score
             return score(recent) > 0.5
         except ImportError:
             return True  # 无quality_gate时不阻断

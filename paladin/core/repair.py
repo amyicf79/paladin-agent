@@ -8,7 +8,7 @@ import ast
 from dataclasses import dataclass, field
 from typing import Optional, List, Any
 
-from .validator import ValidationReport
+from paladin.core.validator import ValidationReport
 
 
 @dataclass

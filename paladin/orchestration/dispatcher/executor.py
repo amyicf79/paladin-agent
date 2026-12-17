@@ -6,12 +6,12 @@ executor.py v0.9 — 调度官：接受协议输入，输出协议结果
 """
 from typing import Dict, Any, List, Callable, Optional
 import time, concurrent.futures
-from ..commander.protocol import ExecutionPlan, PlanStep, ExecutionResult
-from ..codegen import CodeGenerator
-from ..trace import TraceTree, TraceNode
-from ..loader import ToolLoader
-from ..validator import validate_tool
-from ..repair import repair_tool
+from paladin.orchestration.commander.protocol import ExecutionPlan, PlanStep, ExecutionResult
+from paladin.core.codegen import CodeGenerator
+from paladin.core.trace import TraceTree, TraceNode
+from paladin.core.loader import ToolLoader
+from paladin.core.validator import validate_tool
+from paladin.core.repair import repair_tool
 
 
 class Executor:
@@ -107,7 +107,7 @@ class Executor:
         # 2) 按模式执行步骤
         mode = plan.mode
         if self.trace_enabled:
-            from ..trace import TraceTree
+            from paladin.core.trace import TraceTree
             self.trace_tree = TraceTree(plan_mode=mode)
         # v2.1: 轻量 SOP 前置校验
         if not self._sop_validate(plan):
@@ -183,7 +183,7 @@ class Executor:
             meta["validated"] = True
             # 生成工具验证通过也记录经验（不论是否有 adapter）
             try:
-                from ..experience_store import Experience, get_store
+                from paladin.experience_store import Experience, get_store
                 from datetime import datetime
                 import hashlib
                 store = get_store()
@@ -208,7 +208,7 @@ class Executor:
             meta["validated"] = True
             # v1.0.1: 无 adapter 时也记录验证失败经验
             try:
-                from ..experience_store import Experience, get_store
+                from paladin.experience_store import Experience, get_store
                 from datetime import datetime
                 import hashlib
                 store = get_store()
@@ -231,14 +231,14 @@ class Executor:
         if result.success and result.repaired_code:
             # 重新加载修复后的代码
             try:
-                from ..loader import load_tool_from_code
+                from paladin.core.loader import load_tool_from_code
                 func = load_tool_from_code(result.repaired_code, tool_name)
                 self.tools[tool_name] = func
                 meta["code"] = result.repaired_code
                 meta["validated"] = True
                 # v1.0.1: 记录修复经验
                 try:
-                    from ..experience_store import Experience, get_store
+                    from paladin.experience_store import Experience, get_store
                     from datetime import datetime
                     import hashlib
                     store = get_store()
@@ -321,7 +321,7 @@ class Executor:
             # T2: 失败经验自动入店（为什么失败，而非只记成功/失败）
             if self.trace_enabled:
                 try:
-                    from ..experience_store import get_store, Experience
+                    from paladin.experience_store import get_store, Experience
                     from datetime import datetime
                     get_store().add_experience(Experience(
                         problem_signature=f"{name}:{str(e)[:60]}",

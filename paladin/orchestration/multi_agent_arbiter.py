@@ -47,7 +47,7 @@ class MultiAgentArbiter:
     def __init__(self):
         self.audit_api = None
         try:
-            from trace import get_trace
+            from paladin.core.trace import get_trace
             self.audit_api = get_trace()
         except ImportError:
             pass

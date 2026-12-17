@@ -14,10 +14,10 @@ app = FastAPI(title="Paladin Audit")
 @app.get("/", response_class=HTMLResponse)
 async def index():
     try:
-        from trace import get_trace
-        from paladin_adapter import PaladinAdapter
-        from experience_store import ExperienceStore
-        from market_scheduler import MarketScheduler
+        from paladin.core.trace import get_trace
+        from paladin.integrations.paladin_adapter import PaladinAdapter
+        from paladin.experience_store import ExperienceStore
+        from paladin.orchestration.market_scheduler import MarketScheduler
 
         tracer = get_trace()
         events = tracer.query(limit=50)

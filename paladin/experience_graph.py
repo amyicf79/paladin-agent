@@ -18,7 +18,7 @@ from collections import defaultdict, Counter
 from typing import List, Dict, Tuple, Optional, Set
 from datetime import datetime
 
-from semantic_search import SemanticSearch, _char_ngrams, _l2_normalize, _cosine_similarity, _build_search_text
+from paladin.semantic_search import SemanticSearch, _char_ngrams, _l2_normalize, _cosine_similarity, _build_search_text
 
 
 # ── 配置 ──

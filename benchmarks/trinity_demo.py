@@ -4,9 +4,9 @@
 import sys; sys.path.insert(0, "H:/GA/GenericAgent/paladin")
 
 def run_pipeline(tasks: list) -> None:
-    from paladin_adapter import PaladinAdapter
-    from trinity_bus import get_bus
-    from openworker_executor import execute as ow_execute, get_available_actions
+    from paladin.integrations.paladin_adapter import PaladinAdapter
+    from paladin.integrations.trinity_bus import get_bus
+    from paladin.integrations.openworker_executor import execute as ow_execute, get_available_actions
 
     bus = get_bus()
     adapter = PaladinAdapter()
@@ -34,7 +34,7 @@ def run_pipeline(tasks: list) -> None:
         result = ow_execute(action, params)
         bus.publish("exec_done", {"status": result["status"], "output": result.get("output","")}, trace)
 
-        from trace import get_trace
+        from paladin.core.trace import get_trace
         get_trace().inject()
         print(f"  [OW] {action}: {result['status']}")
 

@@ -11,14 +11,14 @@ import shutil
 import time
 from typing import Dict, Any, List, Optional
 from paladin.config import PaladinConfig, load_config
-from paladin.models.cache import cache
-from paladin.models.router import ModelRouter
-from paladin.models.watch import CostWatch
-from paladin.adapters.deepseek import DeepSeekAdapter
-from paladin.adapters import AdapterFactory
-from paladin.commander import Planner
-from paladin.dispatcher import Executor
-from paladin.commander.protocol import ExecutionPlan, PlanStep, ExecutionResult
+from paladin.orchestration.models.cache import cache
+from paladin.orchestration.models.router import ModelRouter
+from paladin.orchestration.models.watch import CostWatch
+from paladin.orchestration.adapters.deepseek import DeepSeekAdapter
+from paladin.orchestration.adapters import AdapterFactory
+from paladin.orchestration.commander import Planner
+from paladin.orchestration.dispatcher import Executor
+from paladin.orchestration.commander.protocol import ExecutionPlan, PlanStep, ExecutionResult
 
 
 class Paladin:
@@ -30,7 +30,7 @@ class Paladin:
             self.adapter = None
         else:
             # 通过工厂创建适配器（多LLM支持：deepseek/ollama/qwen）
-            from paladin.adapters import AdapterFactory
+            from paladin.orchestration.adapters import AdapterFactory
             llm_cfg = self.config.get("llm", {}) if hasattr(self.config, 'get') else {}
             provider = llm_cfg.get("provider", "deepseek")
             self.adapter = AdapterFactory.create(provider, llm_cfg)
@@ -50,10 +50,10 @@ class Paladin:
         
         # v3.0: 市场调度 — 先竞标再执行
         try:
-            from market_scheduler import get_scheduler
-            from agent_registry import get_registry
-            from reputation_tracker import get_reputation
-            from multi_agent_arbiter import get_arbiter
+            from paladin.orchestration.market_scheduler import get_scheduler
+            from paladin.orchestration.agent_registry import get_registry
+            from paladin.experience.reputation_tracker import get_reputation
+            from paladin.orchestration.multi_agent_arbiter import get_arbiter
             sched = get_scheduler()
             result = sched.schedule(
                 registry=get_registry(),
@@ -201,7 +201,7 @@ class Paladin:
         steps = [PlanStep(**s) for s in step_dicts]
         meta_actions = []
         if meta_dicts:
-            from paladin.commander.protocol import MetaAction
+            from paladin.orchestration.commander.protocol import MetaAction
             meta_actions = [MetaAction(**m) for m in meta_dicts]
         plan = ExecutionPlan(mode=mode, steps=steps, meta_actions=meta_actions,
                              reason=f"Demo: {mode} mode")

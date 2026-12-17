@@ -11,16 +11,16 @@ from typing import List, Dict, Any, Optional
 from collections import Counter, defaultdict
 
 # v1.2: 语义检索增强
-from semantic_search import get_engine
+from paladin.semantic_search import get_engine
 # v1.3: 小世界拓扑分析
-from experience_graph import get_graph
-from cognitive_zone import get_classifier
-from dual_path import get_recommender
-from metacognition_gate import MetacognitionGate, get_gate
-from entropy_budget import EntropyBudget, get_budget
-from agent_registry import get_registry
-from multi_agent_arbiter import get_arbiter
-from market_scheduler import get_scheduler
+from paladin.experience_graph import get_graph
+from paladin.experience.cognitive_zone import get_classifier
+from paladin.experience.dual_path import get_recommender
+from paladin.gating.metacognition_gate import MetacognitionGate, get_gate
+from paladin.gating.entropy_budget import EntropyBudget, get_budget
+from paladin.orchestration.agent_registry import get_registry
+from paladin.orchestration.multi_agent_arbiter import get_arbiter
+from paladin.orchestration.market_scheduler import get_scheduler
 
 
 @dataclass
@@ -318,7 +318,7 @@ class StrategyOptimizer:
 
         # v3.1: 探索路径收益分析
         try:
-            from market_scheduler import get_scheduler
+            from paladin.orchestration.market_scheduler import get_scheduler
             sched = get_scheduler()
             md = sched.get_meltdown_stats()
             exp_rate = md.get("explore_success_rate", 0)

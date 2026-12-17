@@ -18,10 +18,10 @@ from typing import List, Dict, Optional
 from datetime import datetime
 from pathlib import Path
 
-from cognitive_zone import CognitiveZoneClassifier, get_classifier
-from dual_path import DualPathRecommender, get_recommender
-from semantic_search import SemanticSearch, get_engine
-from strategy_similarity import strategy_similarity_check
+from paladin.experience.cognitive_zone import CognitiveZoneClassifier, get_classifier
+from paladin.experience.dual_path import DualPathRecommender, get_recommender
+from paladin.semantic_search import SemanticSearch, get_engine
+from paladin.experience.strategy_similarity import strategy_similarity_check
 
 
 REQUIRED_THRESHOLD = 0.5  # 困惑区最低置信度阈值

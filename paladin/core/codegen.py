@@ -9,7 +9,7 @@ Paladin 零依赖约束：所有模板使用 Python 标准库，不引入 reques
 import os
 import re
 from typing import Optional, Dict, Any
-from .commander.protocol import MetaAction
+from paladin.orchestration.commander.protocol import MetaAction
 
 
 class CodeGenerator:
@@ -100,7 +100,7 @@ class CodeGenerator:
     def _with_principle(self, body: str) -> str:
         """前置【极简工具原则】注释"""
         try:
-            from .experience_store import get_store
+            from paladin.experience_store import get_store
             rules = get_store().get_active_rules()
             for r in rules:
                 if r.guidelines:

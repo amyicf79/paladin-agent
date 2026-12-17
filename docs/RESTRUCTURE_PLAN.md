@@ -1,7 +1,8 @@
-# paladin-agent 目录重组方案（草案 · 待评审）
+# paladin-agent 目录重组方案（定稿 · 2026-12-17 归属拍板）
 
-> 状态：方案存档 + 实施前风险审查
-> 核心原则：根目录只留「入口、配置和说明文档」，业务代码收敛进规范包目录；通过 re-export shim 保证原有 import 路径不立刻报错。
+> 状态：方案定稿 + 实施前风险审查（已按代码核对归属）
+> 核心原则：根目录只留「入口、配置和说明文档」，业务代码收敛进规范的包目录；通过 re-export shim 保证原有 import 路径不立刻报错。
+> 归属拍板：以根目录 `__init__.py` 的公开导出为准——被 `from paladin.X import` 声明在顶层的模块留在 `paladin/` 顶层，保住公开 API 契约；其余按职责分层。
 
 ---
 
@@ -9,105 +10,148 @@
 
 ```text
 paladin-agent/
-├── paladin/                      # 核心运行时包（所有稳定主干代码收敛于此）
-│   ├── __init__.py               # 统一对外暴露 create_app 等核心 API
-│   ├── app.py                    # 应用入口与生命周期
-│   ├── cli.py                    # 命令行入口
-│   ├── core/                     # 工具合成、校验、自修复与加载闭环
+├── paladin/                          # 核心运行时包（所有稳定主干代码收敛于此）
+│   ├── __init__.py                   # 相对导入，公开导出 Paladin / SemanticSearch / ExperienceGraph / ExperienceStore / StrategyOptimizer
+│   ├── app.py                        # 应用入口与生命周期
+│   ├── cli.py                        # 命令行入口
+│   ├── config.py                     # 配置加载
+│   ├── semantic_search.py            # 语义检索引擎（公开导出，留顶层）
+│   ├── experience_graph.py           # 经验图谱（公开导出，留顶层）
+│   ├── experience_store.py           # 经验存储（公开导出，留顶层）
+│   ├── strategy_optimizer.py         # 策略优化（公开导出，留顶层）
+│   ├── core/                         # 工具合成、校验、自修复与加载闭环
 │   │   ├── codegen.py
 │   │   ├── validator.py
 │   │   ├── repair.py
 │   │   ├── loader.py
 │   │   └── trace.py
-│   ├── orchestration/            # 任务编排、分发与模型层
-│   │   ├── commander/            # 原 commander/
-│   │   ├── dispatcher/           # 原 dispatcher/
-│   │   ├── models/               # 原 models/
-│   │   └── adapters/             # 原 adapters/
-│   ├── gating/                   # 预算门控与自适应调度
+│   ├── orchestration/                # 任务编排、分发、模型与 Agent 协作
+│   │   ├── commander/
+│   │   ├── dispatcher/
+│   │   ├── models/
+│   │   ├── adapters/
+│   │   ├── agent_bid.py
+│   │   ├── agent_registry.py
+│   │   ├── market_scheduler.py
+│   │   └── multi_agent_arbiter.py
+│   ├── gating/                       # 预算门控、治理与质量闸门
 │   │   ├── entropy_budget.py
 │   │   ├── metacognition_gate.py
 │   │   ├── adaptive_epsilon.py
-│   │   └── cascade_scheduler.py
-│   ├── experience/               # 经验图谱、存储、策略优化与信誉评估
-│   │   ├── experience_graph.py
-│   │   ├── experience_store.py
+│   │   ├── cascade_scheduler.py
+│   │   ├── adaptive_governance.py
+│   │   ├── env_classifier.py
+│   │   └── quality_gate.py
+│   ├── experience/                   # 经验市场、策略评估与认知分区
 │   │   ├── experience_market.py
-│   │   ├── strategy_optimizer.py
 │   │   ├── strategy_similarity.py
-│   │   └── reputation_tracker.py
-│   └── integrations/             # 外部协议与审计入口
+│   │   ├── reputation_tracker.py
+│   │   ├── cognitive_zone.py
+│   │   ├── dual_path.py
+│   │   └── strategy_registry.py
+│   └── integrations/                 # 外部协议、适配与执行钩子
 │       ├── paladin_mcp_server.py
 │       ├── paladin_adapter.py
-│       └── audit_web.py
-├── benchmarks/                   # 基准测试与仿真实验
-│   └── simulation_benchmark.py
-├── tests/                        # 自动化单元测试（后续补齐）
-├── docs/                         # 文档与历史发版归档
+│       ├── audit_web.py
+│       ├── openworker_executor.py
+│       └── trinity_bus.py
+├── benchmarks/                       # 基准测试与演示脚本（与运行时解耦）
+│   ├── simulation_benchmark.py
+│   └── trinity_demo.py
+├── migration-kit/                    # 迁移工具、审查报告与 smoke tests（现状）
+│   └── tests/
+│       ├── conftest.py
+│       ├── test_validator.py
+│       ├── test_repair.py
+│       └── test_experience_store.py
+├── docs/                             # 文档与历史发版归档
 │   ├── architecture.md
-│   └── releases/                 # 原根目录 RELEASE_v*.md / RELEASE_v*.json
-├── paladin.toml                  # 示例/默认配置
-├── pyproject.toml                # 打包与依赖配置（若有）
+│   ├── RESTRUCTURE_PLAN.md
+│   ├── STAGE2_CHECKLIST.md
+│   └── releases/                     # 原根目录 RELEASE_v*.md / RELEASE_v*.json
+├── .github/workflows/ci.yml
+├── pyproject.toml
 ├── README.md
-├── CONTRIBUTING.md               # 建议新增
 └── LICENSE
 ```
 
-## 二、根目录文件归类迁移对照表
+**归属定稿（2026-12-17）**：`app`、`semantic_search`、`experience_graph`、`experience_store`、`strategy_optimizer`、`cli`、`config` 留 `paladin/` 顶层（保住 `from paladin.experience_store import ExperienceStore` 等公开 API 契约）；其余按职责分层。
+
+**模块总数按代码核对为 40 个**（36 个根 `.py` 去掉 `__init__.py` + 4 个子包目录 `commander`/`dispatcher`/`models`/`adapters`）。此前口头说的 38 个少算 2 个，以本表 40 为准。
+
+## 二、根目录文件归类迁移对照表（40 模块）
 
 | 原位置 | 目标位置 | 迁移说明 |
 | --- | --- | --- |
-| `app.py`、`cli.py` | `paladin/` | 保持作为包级主入口 |
+| `__init__.py` | `paladin/__init__.py` | 改为相对导入 `from .X import`，保留公开导出 |
+| `app.py`、`cli.py`、`config.py`、`semantic_search.py`、`experience_graph.py`、`experience_store.py`、`strategy_optimizer.py` | `paladin/`（顶层） | 入口 + 公开 API 导出层（以 `__init__.py` 声明为准） |
 | `codegen.py`、`validator.py`、`repair.py`、`loader.py`、`trace.py` | `paladin/core/` | 工具合成与沙箱校验主链路 |
 | `commander/`、`dispatcher/`、`models/`、`adapters/` | `paladin/orchestration/` | 核心编排与多模型适配层 |
-| `entropy_budget.py`、`metacognition_gate.py`、`adaptive_epsilon.py`、`cascade_scheduler.py` | `paladin/gating/` | 预算门控与调度策略 |
-| `experience_*.py`、`strategy_*.py`、`reputation_tracker.py` | `paladin/experience/` | 经验图谱、市场与策略评估 |
-| `paladin_mcp_server.py`、`paladin_adapter.py`、`audit_web.py` | `paladin/integrations/` | 对外 MCP / 适配 / 审计 Web 入口 |
-| `simulation_benchmark.py` | `benchmarks/` | 与生产运行时解耦，便于独立运行 |
+| `agent_bid.py`、`agent_registry.py`、`market_scheduler.py`、`multi_agent_arbiter.py` | `paladin/orchestration/` | Agent 协作、调度与仲裁 |
+| `entropy_budget.py`、`metacognition_gate.py`、`adaptive_epsilon.py`、`cascade_scheduler.py`、`adaptive_governance.py`、`env_classifier.py`、`quality_gate.py` | `paladin/gating/` | 预算门控、治理、环境分类与质量闸门 |
+| `experience_market.py`、`strategy_similarity.py`、`reputation_tracker.py`、`cognitive_zone.py`、`dual_path.py`、`strategy_registry.py` | `paladin/experience/` | 经验市场、策略评估与认知分区 |
+| `paladin_mcp_server.py`、`paladin_adapter.py`、`audit_web.py`、`openworker_executor.py`、`trinity_bus.py` | `paladin/integrations/` | 对外 MCP / 适配 / 审计 / 执行钩子 |
+| `simulation_benchmark.py`、`trinity_demo.py` | `benchmarks/` | 与生产运行时解耦，便于独立运行 |
 | `RELEASE_v1.1.0.md` … `RELEASE_v3.0.0.json` | `docs/releases/` | 清空根目录的历史发版碎片 |
 
 ## 三、兼容性策略（不炸掉现有调用）
 
-### 1. 在 `paladin/__init__.py` 保留顶级导出
-
-历史代码若写 `from paladin import create_app`，直接在 `__init__.py` 里从新路径转发：
+### 1. `paladin/__init__.py` 保留顶级导出（已按此改）
 
 ```python
-from .app import create_app
-
-__all__ = ["create_app"]
+from .app import Paladin
+from .semantic_search import SemanticSearch, semantic_search, get_engine
+from .experience_graph import ExperienceGraph, get_graph, rebuild_graph
+from .experience_store import ExperienceStore, Experience
+from .strategy_optimizer import StrategyOptimizer
 ```
 
-### 2. 旧路径留极简转发垫片（过渡 1–2 个版本）
+`from paladin import ExperienceStore` 等旧公开入口继续可用；内部 import 先统一改成绝对路径 `paladin.*`，不再依赖顶层裸名。
 
-若仍有脚本直接 `import validator` 或 `python3 simulation_benchmark.py`，可在旧位置放只含转发逻辑的短文件并加废弃提示：
+### 2. 旧路径留极简转发垫片（过渡 1–2 个版本，可选）
+
+若仍有脚本直接 `import validator` 或 `python3 simulation_benchmark.py`，可在旧位置放只含转发逻辑的短文件并加废弃提示（修正版迁移脚本的 `--with-shims` 参数，默认关闭）：
 
 ```python
 # 原 validator.py（过渡期兼容垫片）
-import warnings
+import sys as _sys
+import warnings as _warnings
 
-warnings.warn(
-    "Importing 'validator' directly is deprecated; "
-    "use 'paladin.core.validator'.",
+_warnings.warn(
+    "Importing 'validator' directly is deprecated; use 'paladin.core.validator'.",
     DeprecationWarning,
     stacklevel=2,
 )
+import paladin.core.validator as _target  # noqa: E402
 
-from paladin.core.validator import *  # noqa: F401,F403
+_sys.modules[__name__] = _target   # 符号无损、副作用只执行一次
 ```
 
 ### 3. 更新入口配置
 
-若有 `pyproject.toml`，把 CLI entry point 指向新路径（例如 `paladin = "paladin.cli:main"`），改完跑一次 `pip install -e .` 确认命令仍可用。
+`pyproject.toml` 的 CLI entry point 保持 `paladin = "paladin.cli:main"`，为新包布局补充 hatchling 打包配置并在落地后跑一次 `pip install -e .` 验证。
+
+### 4. 三类 import 路径 + 字符串动态路径必须改写（`rewrite_imports.py` 已覆盖）
+
+| 形式 | 例子 | 改写后 |
+| --- | --- | --- |
+| 顶层裸导入 | `from semantic_search import ...` / `import validator` | `from paladin.semantic_search import ...` / `from paladin.core import validator` |
+| 相对导入（跨目录） | `from ..codegen import CodeGenerator` | `from paladin.core.codegen import CodeGenerator` |
+| 已带 `paladin.` 前缀的旧路径 | `from paladin.models.cache import cache` | `from paladin.orchestration.models.cache import cache` |
+| 字符串动态路径 | `"paladin.adapters.deepseek.DeepSeekAdapter"` | `"paladin.orchestration.adapters.deepseek.DeepSeekAdapter"` |
+
+同包相对导入（`from .base import`、`from .protocol import`、`from .planner import`）随包整体搬迁，保持不动。`rewrite_imports.py` 的 ROOT 会向上找到仓库根（`paladin/` 或 `validator.py` 所在目录）；实测在本次源码上 dry-run 为 **94 处替换 / 20 个文件**。
 
 ## 四、建议的迁移顺序
 
 | 提交 | 内容 | 风险 |
 | --- | --- | --- |
 | 第 1 次 | 把 `RELEASE_v*.md` / `.json` 移进 `docs/releases/`，根目录立刻清爽一半 | 零风险 |
-| 第 2 次 | 把 `simulation_benchmark.py` 移进 `benchmarks/`，更新 README 中的运行命令 | 低风险 |
-| 第 3 次 | 创建 `paladin/` 子包结构，迁移 `.py` 文件和原文件夹，同步修正内部相对导入并保留兼容垫片 | 核心重构 |
-| 第 4 次 | 补上 `tests/` 和 CI 验证所有导入与核心链路，确认无误后在下一大版本移除旧垫片 | 收尾 |
+| 第 2 次 | 把 `simulation_benchmark.py` / `trinity_demo.py` 移进 `benchmarks/`，更新 README 中的运行命令 | 低风险 |
+| 第 3 次 | 创建 `paladin/` 子包结构，迁移 40 个模块（含 `__init__.py` → `paladin/__init__.py`），跑 `rewrite_imports.py --apply` 改 import，保留兼容垫片（可选） | 核心重构 |
+| 第 4 次 | 更新 `pyproject.toml` 打包配置并验证 `pip install -e .`；CI 的 smoke test 从 gated skip 变成真跑 8 个测试全绿 | 收尾 |
+
+详细可执行命令见 `docs/STAGE2_CHECKLIST.md`。
 
 ---
 
@@ -125,7 +169,7 @@ from paladin.core.validator import *  # noqa: F401,F403
 
 ### R3. `__init__.py` 顶层导入引发循环依赖与开销
 
-`from .app import create_app` 会把整个应用依赖树拉进每次 `import paladin`。若 orchestration 里的模块反过来 `import paladin` 取常量/配置，就是循环导入。**处理**：用 PEP 562 的 `__getattr__` 做懒加载，把 `create_app` 的实例化推迟到真正调用时。
+`from .app import ...` 会把整个应用依赖树拉进每次 `import paladin`。若 orchestration 里的模块反过来 `import paladin` 取常量/配置，就是循环导入。**处理**：用 PEP 562 的 `__getattr__` 做懒加载，把重导出推迟到真正访问时。
 
 ### R4. `benchmarks/` 独立运行的 `sys.path` 陷阱
 
@@ -145,10 +189,20 @@ from paladin.core.validator import *  # noqa: F401,F403
 
 ### R8. 打包配置误识别
 
-若有 `pyproject.toml` 且 setuptools 用自动发现，新增 `paladin/` 后可能被识别成多个顶层包（散落在根目录的 `.py` 也会被收进去）。**处理**：显式声明 `packages = ["paladin"]`，改完 `pip install -e .` 后验证 `paladin` 命令指向新入口。
+若有 `pyproject.toml` 且 setuptools 用自动发现，新增 `paladin/` 后可能被识别成多个顶层包（散落在根目录的 `.py` 也会被收进去）。**处理**：显式声明 `[tool.hatch.build.targets.wheel] packages = ["paladin"]`，改完 `pip install -e .` 后验证 `paladin` 命令指向新入口。
 
 ---
 
 ## 六、结论
 
-方案分层合理、迁移顺序可回滚，方向认可。但**不要直接按第四次提交的顺序动手**：先把 smoke test 提前到第一步（R5），把垫片从「静默转发」改成「显式废弃 + 幂等注册审计」（R1/R2），把 `create_app` 改为懒加载（R3）。这三点处理干净，剩下的就是常规搬移；处理不干净，垫片会从「过渡保险」变成「长期暗雷」。
+方案分层合理、迁移顺序可回滚，方向认可。但**不要直接按第四次提交的顺序动手**：先把 smoke test 提前到第一步（R5），把垫片从「静默转发」改成「显式废弃 + 幂等注册审计」（R1/R2），把重导出改为懒加载（R3）。这三点处理干净，剩下的就是常规搬移；处理不干净，垫片会从「过渡保险」变成「长期暗雷」。
+
+---
+
+## 七、2026-12-17 复核记录
+
+- 归属拍板：以 `__init__.py` 公开声明为准，5 个公开导出模块留 `paladin/` 顶层；`experience_*` 不再统一塞进 `paladin/experience/`（旧方案的三处偏差在此更正）。
+- 模块数核对：40 个（36 个根 `.py` + 4 个子包），映射表全量覆盖，无遗漏。
+- 工具修复：`rewrite_imports.py` 的 ROOT 上溯、head 丢失、相对导入、已带 `paladin.` 前缀的旧路径、字符串动态路径（`adapters/__init__.py` 的 `_registry`）。
+- 实测 dry-run：94 处替换 / 20 文件；静态对账 27 个改写目标全部可定位、零悬空；模拟重组 + `--apply` 后 pytest 8 passed、`import paladin` 正常导出。
+- 已知遗留：① `cli.py` 的 `_TEMPLATE` 字符串里仍有 `paladin.models.*` / `paladin.adapters.deepseek`（单行 `\n` 转义，行正则扫不到），需手工改；② `paladin_adapter.py:12` 是 docstring 用法示例（不是真 import，无循环自导入问题）；③ `reorganize_paladin.fixed.sh` 的搬移清单基于旧归属，阶段 2 请按 `docs/STAGE2_CHECKLIST.md` 执行。

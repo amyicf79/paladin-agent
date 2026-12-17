@@ -101,7 +101,7 @@ class AgentRegistry:
         }
         # 从 Trace 获取每个角色的实际行为数据
         try:
-            from trace import get_trace
+            from paladin.core.trace import get_trace
             trace = get_trace()
             audit = trace.get_stats()
             stats["audit"] = audit

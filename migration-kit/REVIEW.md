@@ -67,3 +67,48 @@ paladin-migration-kit/
 7. `git status` 人工复核 → commit → 开 PR 触发 CI
 
 回滚只用 `git reset --hard HEAD`；**不要加 `git clean -fd`**。
+
+---
+
+## 五、阶段 2 前 dry-run 核对（2026-12-17，实际跑过）
+
+真实源码上跑 `rewrite_imports.py` 后发现原工具**报“0 处替换”是假象**，拦下了两个会让迁移静默失败的问题。
+
+### 5.1 工具本身三处 bug（已修复）
+
+| # | bug | 后果 | 修复 |
+| --- | --- | --- | --- |
+| 1 | `ROOT = Path(__file__).parent` 指向 `migration-kit/` | 扫描 `migration-kit/paladin`（不存在），dry-run 永远报 0，给人“很干净”的错觉 | 照 `conftest.py` 的 `_find_project_root()` 上溯找 `paladin/` 或 `validator.py` 所在目录 |
+| 2 | `MODULE_MAP` 只覆盖 41 个模块中的 24 个 | `semantic_search`（7 处）、`market_scheduler`（5 处）、`multi_agent_arbiter`（5 处）、`cognitive_zone`/`dual_path` 等 11 个被顶层引用的模块漏改，迁移后 `ModuleNotFoundError` | 补全到 38 个，归属以根目录 `__init__.py` 的 `from paladin.X` 公开声明为准 |
+| 3 | `from_repl` 拼接丢 head：`from models.foo import X` → `paladin.orchestration.foo` | 模块名 `models` 丢失，指向不存在的模块 | 改为 `f"{MODULE_MAP[head]}.{head}{tail}"` |
+
+### 5.2 用户点名的三处核对结果
+
+- **sys.modules 垫片 / 动态 import** ✅ 安全：工具只匹配行首静态 `from X`/`import X`，`importlib.import_module(mod_name)`（adapters/__init__.py:17）、`sys.modules[tool_name]`（loader.py:42）、`__import__("importlib")`（validator.py:87）、字符串路径字面量都不碰。
+- **commander/dispatcher/models/adapters 相对导入** ⚠️ **真雷，已修**：`dispatcher/executor.py` 的 `from ..codegen`/`..trace`/`..experience_store`/`..loader`/`..commander.protocol` 因正则不支持前导点被跳过；重组后 `..` 语义变化会指向错误包。已加前导点捕获，统一转成绝对导入（`from paladin.core.codegen import ...`）。同包相对导入（`from .base import`、`from .protocol import`）保持不动。
+- **simulation_benchmark.py 引用** ✅ 安全：全仓库仅 README/RESTRUCTURE_PLAN/REVIEW 三份文档提及，零代码 import；移动它只需同步 README 的运行命令。
+
+### 5.3 真实 dry-run 结果（2026-12-17 归属拍板后二次修复，最终版）
+
+```
+共 94 处替换，涉及 20 个文件
+  paladin.orchestration   16+    paladin.core        14+
+  paladin.experience      12     paladin.gating       9
+  ...
+```
+
+- 二次修复新增覆盖：全仓库 43 处 `from paladin.<旧路径>` 前缀导入（`paladin.models.cache`、`paladin.commander.protocol`、`paladin.codegen`、`paladin.validator`…）不改会在搬家后直接 `ModuleNotFoundError`，`app.py` 一 import 就会把 `import paladin` 拖挂；`adapters/__init__.py:6-8` 三条字符串动态路径 `"paladin.adapters.deepseek.DeepSeekAdapter"` 同步改为 `"paladin.orchestration.adapters.deepseek.DeepSeekAdapter"`（否则 `AdapterFactory.create` 运行时 import 失败）。
+- 27+ 个唯一改写目标静态对账全部可定位、**零悬空引用**。
+- **更正**：`paladin_adapter.py:12` 的 `from paladin_adapter import PaladinAdapter` 位于模块 docstring 的用法示例中，**不是可执行 import、不存在循环自导入**；工具把它同步成 `from paladin.integrations.paladin_adapter import PaladinAdapter` 仅更新文档示例，无运行影响，**无需清理**。
+- **模拟落地验证**：在仓库副本按新归属搬 40 个模块 → `rewrite_imports.py --apply`（94 处）→ `pytest`：**8 passed**；`import paladin` 正常，`__all__` 10 个符号齐全。
+
+### 5.4 归属表（以 `__init__.py` 公开声明为准）
+
+被 `from paladin.X import` 顶层声明的 5 个模块留 `paladin/` 顶层：`app`、`semantic_search`、`experience_graph`、`experience_store`、`strategy_optimizer`（+ `cli`、`config`）；其余按职责分层——core / orchestration / gating / experience / integrations；benchmark 脚本去 `benchmarks/`。**注意**：这与原 RESTRUCTURE_PLAN 把 experience_* 全塞 `paladin/experience/` 的方案不同，为的是保住 `__init__.py` 里 `from paladin.experience_store import ExperienceStore` 这条公开 API 契约。经代码核对模块总数为 **40 个**（36 个根 `.py` 去掉 `__init__.py` + 4 个子包目录），此前说 38 个少算 2 个。
+
+### 5.5 落地前状态（已处理）
+
+- `docs/RESTRUCTURE_PLAN.md` 已按新版 40 模块归属表同步（两份副本一致）。
+- 根目录 `__init__.py` 已改为相对导入 `from .X import`，搬家后作为 `paladin/__init__.py` 生效。
+- `migration-kit/tests/test_experience_store.py` 已改为 `paladin.experience_store`（三处：docstring + `importlib` + import）。
+- 完整执行步骤见 `docs/STAGE2_CHECKLIST.md`（4 次提交 + 验收命令 + 遗留项）。

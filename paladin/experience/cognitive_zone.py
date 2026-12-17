@@ -14,7 +14,7 @@ import math
 from typing import Dict, Optional, Tuple
 from dataclasses import dataclass, field
 
-from semantic_search import SemanticSearch, get_engine
+from paladin.semantic_search import SemanticSearch, get_engine
 
 
 # ── 分区阈值（可调） ──

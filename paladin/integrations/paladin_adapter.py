@@ -9,7 +9,7 @@ paladin_adapter.py — Paladin 通用适配器
   - market_contribute(tool, code) → exp_id
 
 用法:
-    from paladin_adapter import PaladinAdapter
+    from paladin.integrations.paladin_adapter import PaladinAdapter
     paladin = PaladinAdapter()
     decision = paladin.gate_assess("analyze stock AAPL")
 """
@@ -36,22 +36,22 @@ class PaladinAdapter:
             return
         try:
             if self._registry is None:
-                from agent_registry import get_registry
+                from paladin.orchestration.agent_registry import get_registry
                 self._registry = get_registry()
             if self._reputation is None:
-                from reputation_tracker import get_reputation
+                from paladin.experience.reputation_tracker import get_reputation
                 self._reputation = get_reputation()
             if self._arbiter is None:
-                from multi_agent_arbiter import get_arbiter
+                from paladin.orchestration.multi_agent_arbiter import get_arbiter
                 self._arbiter = get_arbiter()
             if self._scheduler is None:
-                from market_scheduler import get_scheduler
+                from paladin.orchestration.market_scheduler import get_scheduler
                 self._scheduler = get_scheduler()
             if self._market is None:
-                from experience_market import get_market
+                from paladin.experience.experience_market import get_market
                 self._market = get_market()
             if self._governance is None:
-                from adaptive_governance import get_governance
+                from paladin.gating.adaptive_governance import get_governance
                 self._governance = get_governance()
         except ImportError:
             pass
@@ -61,7 +61,7 @@ class PaladinAdapter:
         """门控自校准: 统计近 N 次放行任务的成功率"""
         self._lazy_load()
         try:
-            from trace import get_trace
+            from paladin.core.trace import get_trace
             events = get_trace().query(limit=recent_n)
             allowed = [e for e in events if e.get("decision") == "allow"]
             if not allowed:
@@ -74,7 +74,7 @@ class PaladinAdapter:
     def gate_assess(self, task_signature: str, risk_level: str = "normal") -> dict:
         self._lazy_load()
         try:
-            from metacognition_gate import assess_task
+            from paladin.gating.metacognition_gate import assess_task
             gd = assess_task(task_signature, risk_level).to_dict()
             zone = gd.get("zone", "missing")
             conf = gd.get("confidence", 0.0)
@@ -104,7 +104,7 @@ class PaladinAdapter:
     def arbitrate(self, proposals: List[dict]) -> dict:
         self._lazy_load()
         try:
-            from multi_agent_arbiter import AgentProposal, arbitrate
+            from paladin.orchestration.multi_agent_arbiter import AgentProposal, arbitrate
             parsed = [AgentProposal(**p) for p in proposals]
             result = arbitrate(parsed)
             return {
@@ -120,7 +120,7 @@ class PaladinAdapter:
                     agent: Optional[str] = None, limit: int = 50) -> List[dict]:
         self._lazy_load()
         try:
-            from trace import get_trace
+            from paladin.core.trace import get_trace
             return get_trace().query(trace_id=trace_id, agent=agent, limit=limit)
         except Exception as e:
             return [{"error": str(e)}]
@@ -129,7 +129,7 @@ class PaladinAdapter:
                           agent: str, gain: float = 0.5, trust: float = 0.5) -> str:
         self._lazy_load()
         try:
-            from experience_market import contribute
+            from paladin.experience.experience_market import contribute
             return contribute(tool_name, code, agent, gain, trust)
         except Exception as e:
             return f"error:{e}"

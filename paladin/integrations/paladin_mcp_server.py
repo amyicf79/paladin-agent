@@ -113,8 +113,8 @@ def _make_adapter(host_tools=None):
 
 def _call_tool(name, args):
     if name == "paladin_generate_tool":
-        from paladin.codegen import CodeGenerator
-        from paladin.commander.protocol import MetaAction
+        from paladin.core.codegen import CodeGenerator
+        from paladin.orchestration.commander.protocol import MetaAction
         meta = MetaAction(
             action_type="generate_tool",
             description=args.get("description", ""),
@@ -126,7 +126,7 @@ def _call_tool(name, args):
         return {"ok": True, "code": code[:4000], "saved_to": str(saved)}
 
     if name == "paladin_sop_validate":
-        from paladin.validator import validate_tool
+        from paladin.core.validator import validate_tool
         result = validate_tool(args["tool_name"], args["code"], args.get("test_cases", []))
         # ValidationReport 等 dataclass → dict
         if hasattr(result, "__dict__"):
@@ -155,11 +155,11 @@ def _call_tool(name, args):
     if name == "paladin_synthesize":
         # 完整闭环: generate → validate → repair → retry → save → load → learn
         from datetime import datetime
-        from paladin.codegen import CodeGenerator
-        from paladin.commander.protocol import MetaAction
-        from paladin.validator import validate_tool
-        from paladin.repair import repair_tool
-        from paladin.loader import ToolLoader
+        from paladin.core.codegen import CodeGenerator
+        from paladin.orchestration.commander.protocol import MetaAction
+        from paladin.core.validator import validate_tool
+        from paladin.core.repair import repair_tool
+        from paladin.core.loader import ToolLoader
         from paladin.experience_store import get_store
         from paladin.experience_store import Experience
 

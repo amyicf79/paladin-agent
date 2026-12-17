@@ -1,4 +1,4 @@
-"""契约测试：paladin.experience.experience_store 的真实写入入口是 add_experience(exp)。"""
+"""契约测试：paladin.experience_store 的真实写入入口是 add_experience(exp)。"""
 import importlib
 from pathlib import Path
 
@@ -6,14 +6,14 @@ import pytest
 
 
 def test_experience_store_module_importable():
-    mod = importlib.import_module("paladin.experience.experience_store")
+    mod = importlib.import_module("paladin.experience_store")
     assert mod is not None
     assert hasattr(mod, "ExperienceStore"), "缺少 ExperienceStore 类"
     assert hasattr(mod, "Experience"), "缺少 Experience dataclass"
 
 
 def test_experience_store_roundtrip(tmp_work_dir: Path):
-    from paladin.experience.experience_store import Experience, ExperienceStore
+    from paladin.experience_store import Experience, ExperienceStore
 
     # ExperienceStore 是 dataclass，storage_dir 可注入；绝对路径会覆盖默认相对路径
     store = ExperienceStore(storage_dir=str(tmp_work_dir))

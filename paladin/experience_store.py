@@ -12,12 +12,12 @@ from typing import List, Dict, Any, Optional
 from datetime import datetime
 
 # v1.2: 语义检索引擎
-from semantic_search import SemanticSearch, get_engine
+from paladin.semantic_search import SemanticSearch, get_engine
 # v1.3: 小世界拓扑引擎
-from experience_graph import ExperienceGraph, get_graph
-from cognitive_zone import CognitiveZoneClassifier, get_classifier
-from dual_path import DualPathRecommender, get_recommender
-from metacognition_gate import MetacognitionGate, get_gate
+from paladin.experience_graph import ExperienceGraph, get_graph
+from paladin.experience.cognitive_zone import CognitiveZoneClassifier, get_classifier
+from paladin.experience.dual_path import DualPathRecommender, get_recommender
+from paladin.gating.metacognition_gate import MetacognitionGate, get_gate
 
 
 @dataclass

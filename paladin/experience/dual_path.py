@@ -17,8 +17,8 @@ import random
 from dataclasses import dataclass, field
 from typing import List, Dict, Optional, Tuple, Callable
 
-from semantic_search import SemanticSearch, get_engine
-from experience_graph import ExperienceGraph, get_graph
+from paladin.semantic_search import SemanticSearch, get_engine
+from paladin.experience_graph import ExperienceGraph, get_graph
 
 
 @dataclass

@@ -10,11 +10,11 @@ _PALADIN_DIR = os.path.dirname(os.path.abspath(__file__))
 if _PALADIN_DIR not in sys.path:
     sys.path.insert(0, _PALADIN_DIR)
 
-from paladin.app import Paladin
-from paladin.semantic_search import SemanticSearch, semantic_search, get_engine
-from paladin.experience_graph import ExperienceGraph, get_graph, rebuild_graph
-from paladin.experience_store import ExperienceStore, Experience
-from paladin.strategy_optimizer import StrategyOptimizer
+from .app import Paladin
+from .semantic_search import SemanticSearch, semantic_search, get_engine
+from .experience_graph import ExperienceGraph, get_graph, rebuild_graph
+from .experience_store import ExperienceStore, Experience
+from .strategy_optimizer import StrategyOptimizer
 
 __version__ = "1.3.0"
 __all__ = [

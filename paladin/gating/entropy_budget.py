@@ -21,9 +21,9 @@ from typing import List, Dict, Optional, Tuple
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from semantic_search import SemanticSearch, get_engine
-from experience_graph import ExperienceGraph, get_graph
-from cognitive_zone import CognitiveZoneClassifier, get_classifier
+from paladin.semantic_search import SemanticSearch, get_engine
+from paladin.experience_graph import ExperienceGraph, get_graph
+from paladin.experience.cognitive_zone import CognitiveZoneClassifier, get_classifier
 
 # v1.7.1: 熵预算上限与隔离区
 MODULE_CAP = 1000           # 每个模块经验上限
