@@ -1,3 +1,4 @@
+"""契约测试：paladin.core.validator 的真实入口是 validate_tool / Validator。"""
 import importlib
 
 import pytest
@@ -6,36 +7,29 @@ import pytest
 def test_validator_module_importable():
     mod = importlib.import_module("paladin.core.validator")
     assert mod is not None
+    assert hasattr(mod, "validate_tool"), "缺少真实入口 validate_tool"
+    assert hasattr(mod, "Validator"), "缺少 Validator 类"
 
 
 def test_validator_accepts_safe_tool_code():
-    from paladin.core import validator
+    from paladin.core.validator import validate_tool
 
-    safe_code = (
-        "def add(a: int, b: int) -> int:\n"
-        "    return a + b\n"
-    )
-    # 若实际入口函数名不同（如 validate_code / validate_tool），在此替换
-    if hasattr(validator, "validate_code"):
-        result = validator.validate_code(safe_code)
-        assert result is not False
-    elif hasattr(validator, "validate"):
-        result = validator.validate(safe_code)
-        assert result is not False
-    else:
-        pytest.skip("请将此处的校验入口替换为 validator.py 中的实际函数名")
+    code = "def add(a: int, b: int) -> int:\n    return a + b\n"
+    cases = [{"name": "sum", "args": {"a": 2, "b": 3}, "expected": 5}]
+    report = validate_tool("add", code, cases)
+
+    assert report.all_passed is True, report.summary
+    assert len(report.results) == 1
+    assert report.results[0].passed is True
 
 
-def test_validator_rejects_syntax_error():
-    from paladin.core import validator
+def test_validator_reports_syntax_error_as_failed_report():
+    """真实实现是返回 all_passed=False 的报告，而不是抛异常。"""
+    from paladin.core.validator import validate_tool
 
-    broken_code = "def broken(:\n    pass\n"
-    fn = getattr(validator, "validate_code", None) or getattr(validator, "validate", None)
-    if fn is None:
-        pytest.skip("请将此处的校验入口替换为 validator.py 中的实际函数名")
+    broken = "def broken(:\n    pass\n"
+    report = validate_tool("broken", broken, [])
 
-    with pytest.raises(Exception):
-        result = fn(broken_code)
-        # 若实现返回 bool 或含 valid/ok 字段的字典而非抛异常，在此适配
-        if result is False or (isinstance(result, dict) and not result.get("ok", True)):
-            raise ValueError("Validation failed as expected")
+    assert report.all_passed is False
+    assert report.results and report.results[0].passed is False
+    assert "SyntaxError" in report.results[0].error_message
