@@ -11,3 +11,6 @@ requires-python = ">=3.10"
 
 [project.scripts]
 paladin = "paladin.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["paladin"]
