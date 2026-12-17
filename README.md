@@ -60,7 +60,7 @@ app = create_app()
 ```bash
 paladin --help                  # 查看可用命令
 paladin validate <tool_path>    # 沙箱校验合成的工具
-python3 simulation_benchmark.py # 运行仿真/基准测试，检查核心模块状态
+python3 benchmarks/simulation_benchmark.py # 运行仿真/基准测试，检查核心模块状态
 ```
 
 ## 🧩 Architecture / 架构
