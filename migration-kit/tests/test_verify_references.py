@@ -232,3 +232,131 @@ def test_seed_examples_cli_subcommand(tmp_path):
     rc = cli_main(["seed-examples", "--store", str(store_dir)])
     assert rc == 0
     assert len(list(store_dir.glob("*.json"))) == 4
+
+
+# --------------------------------------------------------------------------- #
+# 属性级核验（防编造方法/字段）
+# --------------------------------------------------------------------------- #
+@pytest.fixture
+def rich_project(tmp_path):
+    """带方法/字段/dataclass/实例属性/继承/动态属性的包，用于属性级核验。"""
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "mod.py").write_text(
+        "from dataclasses import dataclass\n\n"
+        "@dataclass\n"
+        "class Item:\n"
+        "    name: str\n"
+        "    price: float = 0.0\n"
+        "    def total(self):\n"
+        "        return self.price\n\n"
+        "class Service:\n"
+        "    LIMIT = 10\n"
+        "    def __init__(self, name):\n"
+        "        self.name = name\n"
+        "        self._cache = {}\n"
+        "    def run(self):\n"
+        "        return 1\n\n"
+        "class DynamicService:\n"
+        "    def __getattr__(self, name):\n"
+        "        return None\n\n"
+        "class Base:\n"
+        "    def base_method(self):\n"
+        "        pass\n\n"
+        "class Child(Base):\n"
+        "    def child_method(self):\n"
+        "        pass\n",
+        encoding="utf-8",
+    )
+    return tmp_path
+
+
+@pytest.fixture
+def rich_tools(rich_project):
+    return PaladinTools(CapsuleStore(rich_project / "capsules"), cwd=str(rich_project))
+
+
+def test_class_method_hallucination_blocked(rich_tools):
+    v = rich_tools.verify_code({"code": "from pkg.mod import Service\nService.nonexistent()\n"})
+    assert v["passed"] is False
+    assert any("class 'pkg.mod.Service'" in x and "nonexistent" in x for x in v["violations"])
+
+
+def test_class_attribute_hallucination_blocked(rich_tools):
+    v = rich_tools.verify_code({"code": "from pkg.mod import Service\nService.missing_attr\n"})
+    assert v["passed"] is False
+    assert any("missing_attr" in x for x in v["violations"])
+
+
+def test_real_class_method_and_classvar_pass(rich_tools):
+    v = rich_tools.verify_code({"code": "from pkg.mod import Service\nService.run()\nService.LIMIT\n"})
+    assert v["passed"] is True, v["violations"]
+
+
+def test_instance_method_hallucination_blocked(rich_tools):
+    v = rich_tools.verify_code({
+        "code": "from pkg.mod import Service\ns = Service('x')\ns.run()\ns.name\ns.fake_method()\n",
+    })
+    assert v["passed"] is False
+    assert any("fake_method" in x for x in v["violations"])
+
+
+def test_instance_real_init_attributes_pass(rich_tools):
+    v = rich_tools.verify_code({
+        "code": "from pkg.mod import Service\ns = Service('x')\nprint(s.name)\nprint(s._cache)\n",
+    })
+    assert v["passed"] is True, v["violations"]
+
+
+def test_dataclass_fields_recognized(rich_tools):
+    ok = rich_tools.verify_code({
+        "code": "from pkg.mod import Item\ni = Item(name='x')\nprint(i.price)\nprint(i.total())\n",
+    })
+    assert ok["passed"] is True, ok["violations"]
+
+    bad = rich_tools.verify_code({
+        "code": "from pkg.mod import Item\ni = Item(name='x')\nprint(i.nonexistent_field)\n",
+    })
+    assert bad["passed"] is False
+    assert any("nonexistent_field" in x for x in bad["violations"])
+
+
+def test_dynamic_getattr_is_skipped(rich_tools):
+    v = rich_tools.verify_code({
+        "code": "from pkg.mod import DynamicService\nd = DynamicService()\nprint(d.anything_at_all)\n",
+    })
+    assert v["passed"] is True, v["violations"]
+
+
+def test_inherited_methods_recognized(rich_tools):
+    v = rich_tools.verify_code({
+        "code": "from pkg.mod import Child\nc = Child()\nc.child_method()\nc.base_method()\n",
+    })
+    assert v["passed"] is True, v["violations"]
+
+
+def test_reassignment_does_not_false_positive(rich_tools):
+    v = rich_tools.verify_code({
+        "code": "from pkg.mod import Service\ns = Service('x')\ns.run()\ns = {}\ns.get('k')\n",
+    })
+    assert v["passed"] is True, v["violations"]
+
+
+def test_real_repo_attribute_hallucination_caught_and_real_pass(tmp_path):
+    tools = PaladinTools(CapsuleStore(tmp_path / "caps"), cwd=str(REPO_ROOT))
+    bad = tools.verify_code({
+        "code": "from paladin.gating.entropy_budget import EntropyBudget\nEntropyBudget.estimate()\n",
+    })
+    assert bad["passed"] is False
+    assert any("has no attribute/method 'estimate'" in x for x in bad["violations"])
+
+    ok = tools.verify_code({
+        "code": (
+            "from paladin.gating.entropy_budget import EntropyBudget\n"
+            "from paladin.gating.metacognition_gate import MetacognitionGate\n"
+            "EntropyBudget.compute_entropy()\n"
+            "MetacognitionGate.assess('t')\n"
+        ),
+    })
+    assert ok["passed"] is True, ok["violations"]

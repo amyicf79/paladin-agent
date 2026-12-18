@@ -99,8 +99,8 @@ printf 'from pkg.mod import Thing\n' | python ~/.workbuddy/skills/paladin-anti-h
 
 ## 核验边界（要诚实告知）
 
-- **静态结构核验**：模块不存在、顶层符号不存在、CLI 子命令未注册、仓库内路径不存在。
-- 发现不了：属性级（`obj.method`）、参数顺序、运行时语义、动态重导出、`*` 导入 / `__getattr__` / 二进制扩展 —— 这类返回 `unverified`，必须靠 `inspect` 或实跑测试。
+- **静态结构核验**：模块不存在、顶层符号不存在、CLI 子命令未注册、仓库内路径不存在，以及**类的方法 / 字段不存在**（`Class.method()` / `instance.attr`，含 dataclass 字段、`__init__` 实例属性、项目内继承）。
+- 发现不了：跨函数复杂重赋值、动态 `__getattr__` / `__getattribute__`、外部（第三方）基类、参数顺序、运行时语义、`*` 导入、二进制扩展 —— 这类返回 `unverified`，必须靠 `inspect` 或实跑测试。
 - **事实类（数值 / 日期）**：`source_grounded` 判「断言的数字/日期是否被给定来源支撑」，**不判真伪**。
   没交 `source_text` → `unverified`（交证据是硬约束）；裸 `fact` 无适配器；同上下文数字冲突 → `blocked`；搜不到一律留白。
   检索取证据已接入：`research_claim(text, retriever)` 是注入式编排（核心库零依赖），来源由宿主检索器提供；

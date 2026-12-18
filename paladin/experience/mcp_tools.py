@@ -344,6 +344,33 @@ def _suggestion_project_roots(
     return _dedupe_existing_dirs(candidates)
 
 
+def _attribute_roots(
+    policy: Dict[str, Any], cwd: Path, file_path: Optional[Path]
+) -> List[Path]:
+    """属性级核验的搜索根：项目目录 + 非第三方库的 sys.path 目录。
+
+    与 _reference_roots 的区别：排除 site-packages / dist-packages（第三方库动态特性多，
+    属性级核验对它们误报风险高）；保留 PYTHONPATH 引入的项目包（如 paladin-agent-repo）
+    与标准库目录，让「Agent 编造项目内 API」能被定位到源码。
+    """
+    candidates: List[Path] = []
+    for raw in policy.get("reference_roots") or []:
+        p = Path(str(raw))
+        candidates.append(p if p.is_absolute() else cwd / p)
+    candidates.extend([cwd, cwd / "src"])
+    if file_path is not None:
+        candidates.append(file_path.parent)
+    for p in sys.path:
+        if not p:
+            continue
+        sp = Path(p)
+        parts_l = [x.lower() for x in sp.parts]
+        if "site-packages" in parts_l or "dist-packages" in parts_l:
+            continue
+        candidates.append(sp)
+    return _dedupe_existing_dirs(candidates)
+
+
 def _iter_repo_modules(roots: List[Path], limit: int = 1500):
     seen = set()
     for root in roots:
@@ -543,6 +570,215 @@ def _resolve_from_module(
     return base
 
 
+def _read_module_source(module: str, roots: List[Path]) -> Optional[str]:
+    """静态读取模块源码（不执行任何代码），供类成员收集用。"""
+    path = _locate_module(module, roots)
+    if path is None:
+        return None
+    if path.is_dir():
+        path = path / "__init__.py"
+        if not path.is_file():
+            return None
+    if path.suffix not in (".py", ".pyw"):
+        return None
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def _find_classdef(tree: ast.AST, class_name: str) -> Optional[ast.ClassDef]:
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef) and node.name == class_name:
+            return node
+    return None
+
+
+def _class_has_dynamic_attr(node: ast.ClassDef) -> bool:
+    for stmt in node.body:
+        if isinstance(stmt, ast.FunctionDef) and stmt.name in ("__getattr__", "__getattribute__"):
+            return True
+    return False
+
+
+def _class_base_names(node: ast.ClassDef) -> List[Optional[str]]:
+    """基类里可同模块静态追踪的名字；无法追踪的用 None（保守 unknown_base）。"""
+    bases: List[Optional[str]] = []
+    for b in node.bases:
+        bases.append(b.id if isinstance(b, ast.Name) else None)
+    return bases
+
+
+def _collect_class_members(
+    module: str,
+    class_name: str,
+    roots: List[Path],
+    cache: Optional[Dict[tuple, Any]] = None,
+    visiting: Optional[set] = None,
+) -> Optional[tuple]:
+    """收集类的可静态确认成员（方法 + 类变量 + dataclass 字段 + __init__ 实例属性）。
+
+    返回 (members:set, dynamic:bool, unknown_base:bool)；
+    None = 无法静态解析（非 .py / 找不到类定义）。
+    dynamic=True = 有 __getattr__/__getattribute__，属性动态，调用方应跳过。
+    unknown_base=True = 有无法追踪的基类，属性可能来自外部，调用方对「不存在」应降级。
+    """
+    cache = cache if cache is not None else {}
+    visiting = visiting if visiting is not None else set()
+    key = (module, class_name)
+    if key in cache:
+        return cache[key]
+    if key in visiting:
+        return (set(), False, True)  # 循环继承：保守标记 unknown_base
+    visiting.add(key)
+
+    src = _read_module_source(module, roots)
+    if src is None:
+        visiting.discard(key)
+        return None
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        visiting.discard(key)
+        return None
+    node = _find_classdef(tree, class_name)
+    if node is None:
+        visiting.discard(key)
+        return None
+
+    members: set = set()
+    unknown_base = False
+    for base in _class_base_names(node):
+        if base is None:
+            unknown_base = True
+            continue
+        bres = _collect_class_members(module, base, roots, cache, visiting)
+        if bres is None:
+            unknown_base = True
+        else:
+            bmembers, _bdyn, bunk = bres
+            members |= bmembers
+            unknown_base = unknown_base or bunk
+
+    for stmt in node.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            members.add(stmt.name)
+            if stmt.name == "__init__":
+                for sub in ast.walk(stmt):
+                    if isinstance(sub, ast.Assign):
+                        for t in sub.targets:
+                            if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == "self":
+                                members.add(t.attr)
+                    elif isinstance(sub, ast.AnnAssign):
+                        t = sub.target
+                        if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == "self":
+                            members.add(t.attr)
+        elif isinstance(stmt, ast.AnnAssign):
+            if isinstance(stmt.target, ast.Name):
+                members.add(stmt.target.id)
+        elif isinstance(stmt, ast.Assign):
+            for t in stmt.targets:
+                if isinstance(t, ast.Name):
+                    members.add(t.id)
+
+    result = (members, _class_has_dynamic_attr(node), unknown_base)
+    visiting.discard(key)
+    cache[key] = result
+    return result
+
+
+def _check_attribute_references(tree: ast.AST, roots: List[Path]) -> List[str]:
+    """属性级存在性核验：已知类绑定上的属性/方法访问必须真实存在。
+
+    覆盖：Class.method() / Class.attr（import 绑定）与 var.method() / var.attr（构造绑定）。
+    保守 fail-open：动态属性、外部基类、重赋值遮蔽、无法静态解析一律跳过。
+    """
+    class_bindings: Dict[str, tuple] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            for a in node.names:
+                if a.name != "*":
+                    class_bindings[a.asname or a.name] = (mod, a.name)
+
+    unstable: set = set()
+    constructed: Dict[str, tuple] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                n = node.targets[0].id
+                v = node.value
+                if isinstance(v, ast.Call) and isinstance(v.func, ast.Name) and v.func.id in class_bindings:
+                    constructed[n] = class_bindings[v.func.id]
+                    continue
+                if isinstance(v, ast.Name) and v.id in class_bindings:
+                    constructed[n] = class_bindings[v.id]
+                    continue
+            for t in node.targets:
+                for sub in ast.walk(t):
+                    if isinstance(sub, ast.Name):
+                        unstable.add(sub.id)
+        elif isinstance(node, ast.AnnAssign):
+            if isinstance(node.target, ast.Name):
+                n = node.target.id
+                v = node.value
+                if v is not None and isinstance(v, ast.Call) and isinstance(v.func, ast.Name) and v.func.id in class_bindings:
+                    constructed[n] = class_bindings[v.func.id]
+                elif v is not None and isinstance(v, ast.Name) and v.id in class_bindings:
+                    constructed[n] = class_bindings[v.id]
+                elif v is not None:
+                    unstable.add(n)
+        elif isinstance(node, ast.AugAssign):
+            if isinstance(node.target, ast.Name):
+                unstable.add(node.target.id)
+        elif isinstance(node, (ast.For, ast.AsyncFor)):
+            for sub in ast.walk(node.target):
+                if isinstance(sub, ast.Name):
+                    unstable.add(sub.id)
+
+    for n in unstable:
+        constructed.pop(n, None)
+        class_bindings.pop(n, None)
+    class_bindings.update(constructed)
+
+    violations: List[str] = []
+    checked: set = set()
+    members_cache: Dict[tuple, Any] = {}
+
+    def _members(mod: str, cls: str) -> Any:
+        if (mod, cls) not in members_cache:
+            members_cache[(mod, cls)] = _collect_class_members(mod, cls, roots)
+        return members_cache[(mod, cls)]
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Attribute):
+            continue
+        if not isinstance(node.value, ast.Name):
+            continue
+        name = node.value.id
+        if name not in class_bindings:
+            continue
+        mod, cls = class_bindings[name]
+        attr = node.attr
+        if attr.startswith("__") and attr.endswith("__"):
+            continue
+        key = (mod, cls, attr)
+        if key in checked:
+            continue
+        checked.add(key)
+        res = _members(mod, cls)
+        if res is None:
+            continue
+        members, dynamic, unknown_base = res
+        if dynamic or unknown_base or attr in members:
+            continue
+        suggestion = _suggest_suffix(attr, sorted(m for m in members if not m.startswith("__")))
+        violations.append(
+            f"undefined_reference: class '{mod}.{cls}' has no attribute/method '{attr}'" + suggestion
+        )
+    return violations
+
+
 def _check_references(
     tree: ast.AST,
     *,
@@ -609,6 +845,8 @@ def _check_references(
                     f"undefined_reference: module '{module}' has no symbol '{alias.name}'"
                     + _symbol_suggest(alias.name, exported)
                 )
+    # 属性级核验：已知类/实例绑定上的方法·字段访问必须真实存在（防编造 API）
+    violations.extend(_check_attribute_references(tree, _attribute_roots(policy, cwd, file_path)))
     return violations
 
 
