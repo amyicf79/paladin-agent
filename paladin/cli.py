@@ -81,6 +81,11 @@ def main(argv=None):
     )
     mig_cmd.add_argument("store_dir", help="经验库目录")
     mig_cmd.add_argument("--apply", action="store_true", help="真正写盘（先写 .v1.bak 备份再原地升级）")
+    seed_cmd = sub.add_parser(
+        "seed-examples",
+        help="写入 4 条防幻觉种子胶囊（幂等；需 PALADIN_CAPSULE_DIR 或 --store）",
+    )
+    seed_cmd.add_argument("--store", default="~/.paladin/capsules", help="胶囊库目录")
 
     args = parser.parse_args(argv)
     if args.command == "init":
@@ -103,6 +108,17 @@ def main(argv=None):
                 print("  backups               : *.json.v1.bak (same dir)")
         else:
             print("  nothing written. re-run with --apply to migrate.")
+        return 0
+    elif args.command == "seed-examples":
+        from paladin.experience.seed_examples import seed_anti_hallucination
+        from paladin.experience.store import CapsuleStore
+
+        store = CapsuleStore(Path(args.store).expanduser())
+        rows = seed_anti_hallucination(store)
+        print(f"store={store.path}")
+        for row in rows:
+            mark = "NEW" if row["created"] else "SKIP"
+            print(f"  [{mark}] {row['capsule_id']}  status={row['status']}  {row['trigger_pattern'][:48]}")
         return 0
     elif args.command == "demo":
         from paladin.config import load_config

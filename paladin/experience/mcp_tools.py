@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -39,7 +40,7 @@ SANDBOX_VERSION = "paladin-sandbox/2.0"
 INSTRUCTIONS = """Paladin v2 closed loop (follow strictly):
 1. On any error or complex task -> call recall_experience first. If recommendation == "use_capsule", apply the patch; if "verify_before_use", re-verify before applying.
 2. Before retrying or making an expensive LLM call -> call check_budget. If decision == "halt", stop and report; if "recall_first", call recall_experience; if "downgrade", switch to suggested_model_tier.
-3. Before executing generated code -> call verify_code.
+3. Before executing generated code -> call verify_code. It blocks both dangerous calls and hallucinated references (imports of modules / symbols that do not exist).
 4. After applying a recalled capsule -> always call report_outcome (agent = your own name; outcome = success | failure | unsafe).
 5. After solving a new non-trivial problem and verifying it -> call record_experience with the evidence returned by verify_code."""
 
@@ -95,7 +96,7 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "verify_code",
-        "description": "策略校验 + 受限执行。AST 拦截危险调用/越权路径，按需运行验证命令，产出可直接填入 capsule.evidence 的证据对象。",
+        "description": "策略校验 + 受限执行。AST 拦截危险调用/越权路径，并做存在性核验（undefined_reference：导入的模块/符号在当前项目或环境中不存在，防 Agent 编造 API）；按需运行验证命令，产出可直接填入 capsule.evidence 的证据对象。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -109,6 +110,8 @@ TOOLS: List[Dict[str, Any]] = [
                         "allow_subprocess": {"type": "boolean", "default": False},
                         "allowed_paths": {"type": "array", "items": {"type": "string"}, "default": ["."]},
                         "timeout_sec": {"type": "integer", "default": 10, "minimum": 1, "maximum": 120},
+                        "check_references": {"type": "boolean", "default": True, "description": "存在性核验：导入的模块与符号必须真实存在（undefined_reference）"},
+                        "reference_roots": {"type": "array", "items": {"type": "string"}, "description": "额外的模块搜索根目录（默认 cwd、cwd/src、文件所在目录与 sys.path）"},
                     },
                 },
             },
@@ -188,7 +191,9 @@ def _is_under(path: Path, roots: List[Path]) -> bool:
         return False
 
 
-def _scan_policy(code: str, policy: Dict[str, Any], cwd: Path) -> List[str]:
+def _scan_policy(
+    code: str, policy: Dict[str, Any], cwd: Path, file_path: Optional[Path] = None
+) -> List[str]:
     """返回 violations 列表（空 = 通过）。"""
     allow_network = bool(policy.get("allow_network", False))
     allow_subprocess = bool(policy.get("allow_subprocess", False))
@@ -280,9 +285,230 @@ def _scan_policy(code: str, policy: Dict[str, Any], cwd: Path) -> List[str]:
                     violations.append(f"path outside allowed roots: {node.args[0].value}")
             if name in ("Path",) and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
                 pass
+    # 存在性核验（防幻觉）：导入的模块/符号必须真实存在
+    if policy.get("check_references", True):
+        violations.extend(_check_references(tree, policy=policy, cwd=cwd, file_path=file_path))
     # 去重保序
     seen = set()
     return [v for v in violations if not (v in seen or seen.add(v))]
+
+
+# --------------------------------------------------------------------------- #
+# 存在性核验（undefined_reference）—— 针对 Agent 编造 API / 路径的幻觉
+# --------------------------------------------------------------------------- #
+def _dedupe_existing_dirs(paths: List[Path]) -> List[Path]:
+    out: List[Path] = []
+    seen = set()
+    for p in paths:
+        try:
+            rp = p.resolve()
+        except OSError:
+            continue
+        if rp.is_dir() and rp not in seen:
+            seen.add(rp)
+            out.append(rp)
+    return out
+
+
+def _reference_roots(
+    policy: Dict[str, Any], cwd: Path, file_path: Optional[Path]
+) -> List[Path]:
+    candidates: List[Path] = []
+    for raw in policy.get("reference_roots") or []:
+        p = Path(str(raw))
+        candidates.append(p if p.is_absolute() else cwd / p)
+    candidates.extend([cwd, cwd / "src"])
+    if file_path is not None:
+        candidates.append(file_path.parent)
+    candidates.extend(Path(p) for p in sys.path if p)
+    return _dedupe_existing_dirs(candidates)
+
+
+def _locate_module(module: str, roots: List[Path]) -> Optional[Path]:
+    """按文件系统静态定位模块（不执行任何代码），返回 .py 文件或包目录。"""
+    if not module:
+        return None
+    parts = module.split(".")
+    for root in roots:
+        base = root.joinpath(*parts)
+        if base.is_dir():
+            init = base / "__init__.py"
+            return init if init.is_file() else base  # 命名空间包返回目录
+        py = base.with_suffix(".py")
+        if py.is_file():
+            return py
+    return None
+
+
+def _module_exists(module: str, roots: List[Path]) -> bool:
+    if _locate_module(module, roots) is not None:
+        return True
+    root = module.split(".")[0]
+    if root in sys.builtin_module_names:
+        return "." not in module
+    if root in getattr(sys, "stdlib_module_names", frozenset()):
+        if "." not in module:
+            return True
+        try:
+            return importlib.util.find_spec(module) is not None
+        except Exception:  # noqa: BLE001
+            return False
+    # 本地已找到 root 包、但指定子模块不存在 => 明确缺失（如 paladin.entropy_budget）
+    if _locate_module(root, roots) is not None:
+        return False
+    try:
+        return importlib.util.find_spec(module) is not None
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _collect_exported_names(body: List[ast.stmt], names: set) -> bool:
+    """收集模块顶层（含 if/try/with 块内）定义的名字；遇到动态导出返回 False。"""
+    for node in body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if node.name == "__getattr__":
+                return False
+            names.add(node.name)
+        elif isinstance(node, ast.Assign):
+            for t in node.targets:
+                for sub in ast.walk(t):
+                    if isinstance(sub, ast.Name):
+                        names.add(sub.id)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names.add(node.target.id)
+        elif isinstance(node, ast.Import):
+            for a in node.names:
+                names.add(a.asname or a.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom):
+            for a in node.names:
+                if a.name == "*":
+                    return False
+                names.add(a.asname or a.name)
+        elif isinstance(node, ast.If):
+            if not _collect_exported_names(node.body, names):
+                return False
+            if not _collect_exported_names(node.orelse, names):
+                return False
+        elif isinstance(node, ast.Try):
+            if not _collect_exported_names(node.body, names):
+                return False
+            for h in node.handlers:
+                if not _collect_exported_names(h.body, names):
+                    return False
+            if not _collect_exported_names(node.orelse, names):
+                return False
+            if not _collect_exported_names(node.finalbody, names):
+                return False
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            if not _collect_exported_names(node.body, names):
+                return False
+        elif isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
+            if isinstance(node, (ast.For, ast.AsyncFor)):
+                for sub in ast.walk(node.target):
+                    if isinstance(sub, ast.Name):
+                        names.add(sub.id)
+            if not _collect_exported_names(node.body, names):
+                return False
+            if not _collect_exported_names(node.orelse, names):
+                return False
+    return True
+
+
+def _module_exported_names(module: str, roots: List[Path]) -> Optional[set]:
+    """返回模块顶层可静态确认的导出名；无法判定（非 .py / 动态导出 / 命名空间包）返回 None。"""
+    path = _locate_module(module, roots)
+    if path is None:
+        return None
+    if path.is_dir():
+        init = path / "__init__.py"
+        if not init.is_file():
+            return None
+        path = init
+    if path.suffix not in (".py", ".pyw"):
+        return None
+    try:
+        source = path.read_text(encoding="utf-8", errors="replace")
+        tree = ast.parse(source)
+    except (OSError, SyntaxError, ValueError):
+        return None
+    names: set = set()
+    if not _collect_exported_names(tree.body, names):
+        return None
+    return names
+
+
+def _resolve_from_module(
+    node: ast.ImportFrom, cwd: Path, file_path: Optional[Path]
+) -> Optional[str]:
+    """返回 ImportFrom 的绝对模块名；无法静态解析（相对导入且无文件上下文）返回 None。"""
+    if node.level == 0:
+        return node.module or ""
+    if file_path is None:
+        return None
+    pkg_dir = file_path.resolve().parent
+    for _ in range(node.level - 1):
+        pkg_dir = pkg_dir.parent
+    try:
+        rel = pkg_dir.relative_to(cwd.resolve())
+    except ValueError:
+        return None
+    base = ".".join(rel.parts)
+    if node.module:
+        return f"{base}.{node.module}" if base else node.module
+    return base
+
+
+def _check_references(
+    tree: ast.AST,
+    *,
+    policy: Dict[str, Any],
+    cwd: Path,
+    file_path: Optional[Path],
+) -> List[str]:
+    roots = _reference_roots(policy, cwd, file_path)
+    violations: List[str] = []
+    export_cache: Dict[str, Optional[set]] = {}
+
+    def _exported(module: str) -> Optional[set]:
+        if module not in export_cache:
+            export_cache[module] = _module_exported_names(module, roots)
+        return export_cache[module]
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if not _module_exists(alias.name, roots):
+                    violations.append(
+                        f"undefined_reference: module '{alias.name}' not found "
+                        f"(imported as {alias.asname or alias.name})"
+                    )
+        elif isinstance(node, ast.ImportFrom):
+            module = _resolve_from_module(node, cwd, file_path)
+            if not module:  # 相对导入无法解析，跳过而非误报
+                continue
+            if not _module_exists(module, roots):
+                violations.append(
+                    f"undefined_reference: module '{module}' not found "
+                    f"(from {'.' * node.level}{node.module or ''} import ...)"
+                )
+                continue
+            if module == "__future__":
+                continue
+            exported = _exported(module)
+            if exported is None:
+                continue
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                if alias.name in exported:
+                    continue
+                # `from pkg import submodule` 是合法的
+                if _module_exists(f"{module}.{alias.name}", roots):
+                    continue
+                violations.append(
+                    f"undefined_reference: module '{module}' has no symbol '{alias.name}'"
+                )
+    return violations
 
 
 # --------------------------------------------------------------------------- #
@@ -470,14 +696,19 @@ class PaladinTools:
         timeout_sec = int(policy.get("timeout_sec", 10))
         cwd = self.cwd
 
+        resolved_path: Optional[Path] = None
+        if file_path is not None:
+            resolved_path = Path(str(file_path))
+            if not resolved_path.is_absolute():
+                resolved_path = cwd / resolved_path
         if code is None:
             try:
-                code = Path(file_path).read_text(encoding="utf-8")
+                code = resolved_path.read_text(encoding="utf-8")  # type: ignore[union-attr]
             except OSError as e:
                 return {"error": f"cannot read file: {e}"}
         code = str(code)
 
-        violations = _scan_policy(code, policy, cwd)
+        violations = _scan_policy(code, policy, cwd, file_path=resolved_path)
         policy_ok = not violations
         check_command = str(args.get("check_command") or "").strip()
 

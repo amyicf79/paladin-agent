@@ -10,7 +10,7 @@
 Paladin 不是又一个 Agent，而是挂在 Claude Code / Cursor 等编码 Agent 前面的**零依赖门禁**（stdio MCP Server，JSON-RPC 2.0）：
 落在经验库里的是**经验胶囊（Schema v2）**，必须经另一个 Agent 独立复现才会从隔离区晋升为可用；生成的代码先过 AST 静态安检，重试前先过预算熔断。
 
-> 零第三方依赖（纯标准库）· Python ≥ 3.10 · Apache-2.0 · 121 passed pytest
+> 零第三方依赖（纯标准库）· Python ≥ 3.10 · Apache-2.0 · 136 passed pytest
 
 ## ⚡ 30 秒接入
 
@@ -71,7 +71,7 @@ MCP 工具需要模型主动调用；挂上宿主 Hook 后，Write / Edit / Mult
 |---|---|---|
 | `recall_experience` | 遇错 / 复杂任务开局 | `matched`, `exact_env_match`, `capsules[]`, `recommendation` |
 | `check_budget` | 重试前 / 调贵模型前 | `decision`, `reason`, `entropy_score`, `suggested_model_tier`, `max_retries_left`, `store_health`, `metacognition` |
-| `verify_code` | 执行生成代码前 | `passed`, `sandbox_policy_passed`, `violations[]`, `evidence{}` |
+| `verify_code` | 执行生成代码前 | `passed`, `sandbox_policy_passed`, `violations[]`, `evidence{}`；违规含 AST 危险调用与 `undefined_reference`（模块/符号不存在，防编造 API） |
 | `record_experience` | 解决新问题且验证通过后 | `capsule_id`, `status`, `initial_reputation`, `env_fingerprint` |
 | `report_outcome` | 采纳胶囊后（无论成败） | `previous_status`, `new_status`, `new_reputation_score`, `action_taken` |
 
@@ -86,14 +86,14 @@ MCP 工具需要模型主动调用；挂上宿主 Hook 后，Write / Edit / Mult
 - **AST 安检**：别名追踪（`import os as o` / `from os import system`）与 `getattr` 绕过都会被拦截。
 
 > 两种交付模式：**advisory MCP 门禁**（模型主动调用 5 个工具）与 **PreToolUse 硬门禁**（宿主在工具执行前强制拦截，见上）。
-> `verify_code` 是 AST 静态安检而非隔离沙箱；`check_budget` 由确定性预算/循环规则 + 真实 `MetacognitionGate`（可选 `task_signature`）与 `EntropyBudget` 库健康信号驱动，核心模块异常时自动回退纯启发式。
+> `verify_code` 是 AST 静态安检而非隔离沙箱；除危险调用外还做**存在性核验**：导入的模块 / 符号在当前项目或环境中不存在会以 `undefined_reference` 拦下（防 Agent 编造 API / 路径；可用 `policy.check_references=false` 关闭），`check_budget` 由确定性预算/循环规则 + 真实 `MetacognitionGate`（可选 `task_signature`）与 `EntropyBudget` 库健康信号驱动，核心模块异常时自动回退纯启发式。
 > Hook 第一版仅覆盖 `.py` 写入/编辑与 Bash 内联 Python，未覆盖的绕过路径见上；默认 Fail-Open，可切 Fail-Closed。
 
 ## 🧪 验证与命令行
 
 ```bash
 # 测试（在 migration-kit 目录下运行）
-cd migration-kit && python -m pytest -q          # 121 passed
+cd migration-kit && python -m pytest -q          # 136 passed
 
 # CLI
 paladin --help
@@ -101,6 +101,7 @@ paladin init my_project                          # 创建脚手架项目
 paladin run "给这个仓库加个健康检查接口" --mock      # 执行自然语言任务（mock 后端）
 paladin migrate-experience <store_dir>           # 预览 v1 → Schema v2 迁移（默认 dry-run）
 paladin migrate-experience <store_dir> --apply   # 备份 .v1.bak 后原地升级
+paladin seed-examples --store ~/.paladin/capsules # 写入 4 条防幻觉种子胶囊（幂等）
 python3 benchmarks/simulation_benchmark.py       # 仿真 / 基准测试
 ```
 
@@ -110,7 +111,7 @@ python3 benchmarks/simulation_benchmark.py       # 仿真 / 基准测试
 
 - **核心编排与模型适配**（`commander/`、`dispatcher/`、`models/`、`adapters/`）：任务拆解与分发、多模型后端（DeepSeek / Ollama / Qwen）统一接入。
 - **工具合成、校验与自修复**（`codegen.py`、`validator.py`、`repair.py`、`loader.py`）：动态生成工具代码，静态/规则校验与零依赖加载，失败触发修复。
-- **预算门控与自适应调度**（`entropy_budget.py`、`metacognition_gate.py`、`adaptive_epsilon.py`、`cascade_scheduler.py`）：控制推理与探索开销。
+- **预算门控与自适应调度**（`gating/entropy_budget.py`、`gating/metacognition_gate.py`、`gating/budget_bridge.py`、`adaptive_epsilon.py`、`cascade_scheduler.py`）：控制推理与探索开销。
 - **经验图谱、策略选择与评估**（`experience/`、`experience_store.py`、`experience_graph.py`、`experience_market.py`、`strategy_optimizer.py`、`reputation_tracker.py`）：经验胶囊沉淀、检索复用、效果评估。
 - **可观测性与外部接入**（`trace.py`、`audit_web.py`、`integrations/paladin_mcp_server.py`、`integrations/paladin_hook.py`、`integrations/paladin_adapter.py`）：轨迹审计、MCP 门禁、PreToolUse 硬拦截、对外接入。
 

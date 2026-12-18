@@ -4,7 +4,7 @@
 > `paladin/experience/capsule.py`、`store.py`、`migration.py`、`mcp_tools.py`，
 > 以及 `paladin/integrations/paladin_mcp_server.py`（stdio JSON-RPC 2.0 门禁 server，替换旧 v0.1）；
 > 离线迁移命令并入 `paladin migrate-experience <store_dir> [--apply]`。
-> 测试：`paladin-agent-repo/migration-kit/tests/` 共 **121 passed**（Python 3.12 / pytest，零第三方依赖）。
+> 测试：`paladin-agent-repo/migration-kit/tests/` 共 **136 passed**（Python 3.12 / pytest，零第三方依赖）。
 
 ---
 
@@ -16,7 +16,7 @@
 |---|---|---|---|
 | `recall_experience` | 遇错 / 复杂任务开局 | `query`, `env{os_name, python_version}` | `matched`, `exact_env_match`, `capsules[]`, `recommendation` |
 | `check_budget` | 重试前 / 调贵模型前 | `task_id`, `action_type`, `attempt_count`（可选 `task_signature`, `risk_level`） | `decision`, `reason`, `entropy_score`, `suggested_model_tier`, `max_retries_left`, `store_health`, `metacognition`（传 `task_signature` 时） |
-| `verify_code` | 执行生成代码前 | `code` 或 `file_path` | `passed`, `sandbox_policy_passed`, `violations[]`, `evidence{}` |
+| `verify_code` | 执行生成代码前 | `code` 或 `file_path` | `passed`, `sandbox_policy_passed`, `violations[]`（含 `undefined_reference` 存在性核验）, `evidence{}` |
 | `record_experience` | 解决新问题且验证通过后 | `trigger_pattern`, `solution_summary`, `solution_steps`, `env`, `source_agent` | `capsule_id`, `status`, `initial_reputation`, `env_fingerprint` |
 | `report_outcome` | 采纳胶囊后（无论成败） | `capsule_id`, `outcome`, `agent` | `previous_status`, `new_status`, `new_reputation_score`, `action_taken` |
 
@@ -102,6 +102,7 @@ paladin migrate-experience <store_dir>
 
 # 真正执行：逐文件先写 <name>.json.v1.bak 备份，再原地升级
 paladin migrate-experience <store_dir> --apply
+paladin seed-examples --store ~/.paladin/capsules   # 写入 4 条防幻觉种子胶囊（幂等）
 ```
 
 `migrate_record_files()` 已实测：dry-run 不写盘、apply 生成 `.v1.bak` 且原内容一致、重复执行幂等（第二次 v1 计数归 0）。
@@ -132,7 +133,7 @@ paladin migrate-experience <store_dir> --apply
 
 ```bash
 cd paladin-agent-repo/migration-kit
-python -m pytest -q           # 121 passed（8 冒烟 + 74 v2 + 1 CLI + 4 读取投影 + 4 写入 v2 + 15 check_budget 信号 + 15 PreToolUse Hook）
+python -m pytest -q           # 136 passed（8 冒烟 + 74 v2 + 1 CLI + 4 读取投影 + 4 写入 v2 + 15 check_budget 信号 + 15 PreToolUse Hook + 15 存在性核验/种子胶囊）
 ```
 
 ## 五、读取侧 v2 投影（与旧 `experience_store` 共存）
@@ -224,3 +225,23 @@ python -m pytest -q           # 121 passed（8 冒烟 + 74 v2 + 1 CLI + 4 读取
 `migration-kit/tests/test_paladin_hook.py` 共 15 条：危险 Write 拦截、安全 Write 放行、非 `.py` 跳过、
 Edit / MultiEdit 完整文件还原拦截、缺失文件片段兜底（安全片段 / 危险片段 / 无法解析正则兜底）、
 Bash 内联 `python -c` 与 heredoc、普通 Bash 不建 store、Fail-Open 与 `--strict` Fail-Closed、异常降级、空 stdin、子进程 `-m` 入口端到端。
+
+## 七、防幻觉：存在性核验（undefined_reference）与种子胶囊
+
+针对「Agent 凭记忆编 API / 路径」的幻觉，`verify_code` 在 AST 危险调用检查之外默认开启**存在性核验**：
+
+- `import ghost.module` / `from ghost.module import X`：模块不在 cwd、cwd/src、文件所在目录、sys.path（或 `policy.reference_roots`）中 → `undefined_reference: module '...' not found`。
+- `from pkg.mod import Missing`：模块存在但顶层无该符号（且非子模块）→ `undefined_reference: module '...' has no symbol 'Missing'`。
+- 相对导入仅当传入 `file_path` 且文件位于 cwd 之下时解析；无法解析时跳过，避免误报。
+- 符号检查基于源码 AST（含 if/try 块内的定义/赋值/导入），遇到 `*` 导入、`__getattr__`、二进制扩展、命名空间包等动态情况一律跳过。
+- 兼容开关：`policy.check_references=false` 可关闭；`policy.reference_roots=[...]` 可追加搜索根目录。
+
+实测：`from paladin.entropy_budget import EntropyBudget` 会被拦（真实路径是 `paladin.gating.entropy_budget`），
+`from paladin.experience.capsule import Experience` 会被拦（真实类名 `ExperienceCapsule`），
+真实导入与 stdlib 常见导入（`os.path` / `typing` / `concurrent.futures` / `__future__`）不误报。
+
+**种子胶囊**：`paladin seed-examples --store <dir>` 把本轮真实踩过的 4 个幻觉（entropy_budget 路径、metacognition_gate 签名、Experience.action 字段、paladin validate 命令）写成 Schema v2 胶囊，
+幂等写入；每条带有效 evidence，并由独立 `paladin-repo-verifier` 记一次 success 晋升 ACTIVE（`extra.seed=true` 明示种子身份，不冒充线上真实复现）。
+
+**诚实边界**：存在性核验只能发现「模块 / 顶层符号不存在」这类结构性幻觉，发现不了属性级（如 `exp.action`）和运行时语义错误；
+依赖动态 `__getattr__` / 星号导入的模块会被跳过；Hook 调用 verify_code 时使用真实 cwd 做根目录，未覆盖 shell 重定向写文件等路径。
