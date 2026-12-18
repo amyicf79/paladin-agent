@@ -131,7 +131,7 @@ python3 benchmarks/simulation_benchmark.py       # 仿真 / 基准测试
 
 ### 通用防幻觉 Skill（随仓库分发）
 
-MCP 是 advisory，模型不一定会主动调 `verify_code`。`skills/paladin-anti-hallucination/`（v2）把纪律从「Python 代码」推广到**任意 AI 断言**：路径、符号、CLI 子命令、配置项、数值、事实——先出示证据，再下断言。入口是 `paladin.verification.verify_claim`（三态 `verified / unverified / blocked`，只认明确反证，缺证据一律留白不拦），契约见 [docs/VERIFY_CLAIM_CONTRACT.md](docs/VERIFY_CLAIM_CONTRACT.md)。内置 `python_ast`、`repo_grep`、`source_grounding` 三个适配器，可插拔扩展；`verify_imports.py` 仍是零依赖兜底：
+MCP 是 advisory，模型不一定会主动调 `verify_code`。`skills/paladin-anti-hallucination/`（v2）把纪律从「Python 代码」推广到**任意 AI 断言**：路径、符号、CLI 子命令、配置项、数值、事实——先出示证据，再下断言。入口是 `paladin.verification.claim.verify_claim`（三态 `verified / unverified / blocked`，只认明确反证，缺证据一律留白不拦），契约见 [docs/VERIFY_CLAIM_CONTRACT.md](docs/VERIFY_CLAIM_CONTRACT.md)。内置 `python_ast`、`repo_grep`、`source_grounding` 三个适配器，可插拔扩展；`verify_imports.py` 仍是零依赖兜底：
 
 - **三条铁律**：无证据不写存在性断言；落盘 `.py` 前必须过 `verify_code` 或脚本；结论区分「已验证（附证据）」与「未核实（推断）」。
 - **脚本 `scripts/verify_imports.py`**：与 `verify_code` 的 `undefined_reference` 同源规则，报错附最近邻建议

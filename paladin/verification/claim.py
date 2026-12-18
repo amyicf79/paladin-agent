@@ -113,7 +113,10 @@ def verify_claim(
         pass
     opts = dict(policy or {})
     kind = str(normalized.get("kind") or "")
-    adapter_name = source or _KIND_TO_ADAPTER.get(kind)
+    # "auto" 是“按 kind 自动分派”的哨兵（契约/文档/CLI 都用这个值），
+    # 不是适配器名。若不特殊处理，会被当成注册表名去查、永远找不到而留白——
+    # 照文档示例调用反而让门禁失效。None 与 "auto" 语义一致。
+    adapter_name = _KIND_TO_ADAPTER.get(kind) if (source is None or source == "auto") else source
 
     if not adapter_name:
         return ClaimResult(

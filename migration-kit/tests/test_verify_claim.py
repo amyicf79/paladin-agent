@@ -163,3 +163,24 @@ def test_verify_claim_never_raises_on_bad_input():
         r = _run(claim)
         assert r.status is ClaimStatus.UNVERIFIED
         assert r.reason
+
+
+# --------------------------------------------------------------------------- #
+# 回归：source="auto" 是“按 kind 自动分派”哨兵，不是适配器名
+# 契约/文档/CLI 都用 "auto"；曾因被当成注册表名而全部留白，门禁静默失效。
+# --------------------------------------------------------------------------- #
+def test_source_auto_is_sentinel_not_adapter_name():
+    claim = {"kind": "python_import", "module": "paladin.verification.claim",
+             "symbol": "verify_claim"}
+    r_auto = _run(claim, source="auto")
+    r_none = _run(claim)
+    assert r_auto.status is ClaimStatus.VERIFIED
+    assert r_auto.status == r_none.status
+
+
+def test_source_auto_still_blocks_hallucination():
+    claim = {"kind": "python_import", "module": "paladin.nonexistent_module_xyz",
+             "symbol": "Foo"}
+    r = _run(claim, source="auto")
+    assert r.status is ClaimStatus.BLOCKED
+    assert r.passed is False
