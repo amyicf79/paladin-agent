@@ -8,9 +8,14 @@
   3. 自检：用 verify_imports.py 跑一个真例 + 一个幻例，确认装上就能工作。
 
 加 --hook 时额外做第 4 件事（无感接入）：
-  4. 把 Paladin PreToolUse Hook 挂到 ~/.workbuddy/settings.json 的 hooks 字段，
-     让 AI 写 .py / 改代码 / 跑内联 Python 时被自动核验，无需主动调用。
-     这步改了 settings.json，需 WorkBuddy 面板审核后生效（修改前自动备份）。
+  4. 把 Paladin PreToolUse Hook 挂到宿主 settings.json 的 hooks 字段，让 AI 写 .py /
+     改代码 / 跑内联 Python 时被自动核验，无需主动调用。支持两个宿主（同一套 Claude
+     Code 协议脚本，零改动复用）：
+       --target workbuddy  写 ~/.workbuddy/settings.json（需 WorkBuddy 面板审核生效）
+       --target cursor     写 ~/.claude/settings.json（Claude Code 兼容通道，Cursor 默认
+                           开启第三方导入即生效；把 Claude 的 Bash 映射为其 Shell）
+       --target all        两个宿主都挂
+     修改前自动备份为 *.bak-paladin。
 
 不碰 MCP / connector 授权——那是可选增强层（L2/L3），需要人到电脑前点确认，
 不是 Paladin 工作的前提。见 docs/PALADIN_QUICKSTART.md。
@@ -21,7 +26,9 @@
   python bootstrap.py --soul /path/SOUL.md     # 指定 SOUL.md（测试/自定义）
   python bootstrap.py --skills-dir /path/skills  # 指定 skills 根目录
   python bootstrap.py --no-selfcheck           # 跳过自检（CI/离线场景）
-  python bootstrap.py --hook                   # 额外挂 PreToolUse Hook（无感接入）
+  python bootstrap.py --hook                   # 挂 PreToolUse Hook（默认 workbuddy）
+  python bootstrap.py --hook --target cursor   # 挂到 Cursor（Claude Code 兼容通道）
+  python bootstrap.py --hook --target all      # WorkBuddy + Cursor 都挂
 
 退出码：0 全部成功；1 有失败；2 用法错误。
 """
@@ -53,6 +60,24 @@ REFLECTION_BLOCK = """## 证据反射（Paladin 内化）
 """
 
 SCRIPT_FILES = ("SKILL.md", "scripts/verify_imports.py", "scripts/tdoc_sources.py")
+
+# 各宿主 Hook 挂载点：同一套 Claude Code 协议 hook_entry.py，路径/matcher/生效说明不同。
+HOST_HOOK_CONFIGS = {
+    "workbuddy": {
+        "settings_default": Path.home() / ".workbuddy" / "settings.json",
+        "matcher": "Write|Edit|Bash",
+        "note": "需 WorkBuddy 面板审核后生效",
+    },
+    "cursor": {
+        # Cursor 原生 hooks.json 是 camelCase 格式且字段名不同；这里走官方 Claude Code
+        # 兼容通道（~/.claude/settings.json），Cursor 默认开启「第三方导入」即自动加载，
+        # stdin 保持 Claude Code 格式，hook_entry.py 零改动复用。Cursor 把 Claude 的
+        # Bash 工具映射为其 Shell，故 matcher 双写覆盖。
+        "settings_default": Path.home() / ".claude" / "settings.json",
+        "matcher": "Write|Edit|Bash|Shell",
+        "note": "Cursor 默认开启第三方导入即生效（Settings→Agents→Third-Party Imports）",
+    },
+}
 
 
 def default_soul_path() -> Path:
@@ -142,8 +167,15 @@ def selfcheck(skills_dir: Path) -> tuple[bool, str]:
     return ok, "\n".join(lines)
 
 
-def install_hook(settings_path: Path, *, store_dir: str, dry_run: bool) -> tuple[bool, str]:
-    """把 Paladin PreToolUse Hook 挂到 WorkBuddy settings.json（幂等，需面板审核生效）。
+def install_hook(
+    settings_path: Path,
+    *,
+    store_dir: str,
+    dry_run: bool,
+    matcher: str = "Write|Edit|Bash",
+    note: str = "需宿主面板审核后生效",
+) -> tuple[bool, str]:
+    """把 Paladin PreToolUse Hook 挂到宿主 settings.json（Claude Code 兼容格式，幂等）。
 
     只追加 hooks.PreToolUse 一个 matcher，不动已有 hooks；command 用当前解释器 +
     仓库内 hook_entry.py（自注入 sys.path，零 pip install、零第三方依赖）。
@@ -168,7 +200,7 @@ def install_hook(settings_path: Path, *, store_dir: str, dry_run: bool) -> tuple
             if "hook_entry" in hk.get("command", "") or "paladin" in hk.get("command", ""):
                 return True, f"  skip: 已挂 Paladin PreToolUse hook"
 
-    entry = {"matcher": "Write|Edit|Bash", "hooks": [{"type": "command", "command": command}]}
+    entry = {"matcher": matcher, "hooks": [{"type": "command", "command": command}]}
     data.setdefault("hooks", {}).setdefault("PreToolUse", []).append(entry)
 
     if dry_run:
@@ -177,10 +209,11 @@ def install_hook(settings_path: Path, *, store_dir: str, dry_run: bool) -> tuple
     if settings_path.exists():
         shutil.copy2(settings_path, settings_path.with_suffix(settings_path.suffix + ".bak-paladin"))
     try:
+        settings_path.parent.mkdir(parents=True, exist_ok=True)
         settings_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     except OSError as exc:
         return False, f"  write settings.json failed: {exc}"
-    return True, f"  added PreToolUse hook -> {settings_path}（需 WorkBuddy 面板审核后生效）"
+    return True, f"  added PreToolUse hook -> {settings_path}（{note}）"
 
 
 def main() -> int:
@@ -189,8 +222,13 @@ def main() -> int:
     ap.add_argument("--skills-dir", type=Path, default=None, help="skills 根目录")
     ap.add_argument("--dry-run", action="store_true", help="只演示，不写盘")
     ap.add_argument("--no-selfcheck", action="store_true", help="跳过自检")
-    ap.add_argument("--hook", action="store_true", help="额外挂 PreToolUse Hook（需 WorkBuddy 面板审核生效）")
-    ap.add_argument("--settings", type=Path, default=None, help="WorkBuddy settings.json 路径")
+    ap.add_argument("--hook", action="store_true", help="额外挂 PreToolUse Hook（无感接入）")
+    ap.add_argument(
+        "--target", choices=["workbuddy", "cursor", "all"], default="workbuddy",
+        help="Hook 挂载宿主：workbuddy（默认）/ cursor / all",
+    )
+    ap.add_argument("--settings", type=Path, default=None, help="WorkBuddy settings.json 路径（覆盖默认）")
+    ap.add_argument("--cursor-settings", type=Path, default=None, help="Cursor 的 Claude 兼容 settings.json 路径（覆盖默认 ~/.claude/settings.json）")
     args = ap.parse_args()
 
     soul = (args.soul or default_soul_path()).expanduser().resolve()
@@ -220,13 +258,29 @@ def main() -> int:
 
     ok4 = True
     if args.hook:
-        settings = (args.settings or (Path.home() / ".workbuddy" / "settings.json")).expanduser().resolve()
         store_dir = str(Path.home() / ".paladin" / "capsules")
-        print("\n[4/4] 挂 PreToolUse Hook（无感接入，需面板审核）")
-        ok4, msg = install_hook(settings, store_dir=store_dir, dry_run=args.dry_run)
-        print(msg)
+        chosen = {
+            "workbuddy": args.target in ("workbuddy", "all"),
+            "cursor": args.target in ("cursor", "all"),
+        }
+        print("\n[4/4] 挂 PreToolUse Hook（无感接入）")
+        for host in ("workbuddy", "cursor"):
+            if not chosen[host]:
+                continue
+            cfg = HOST_HOOK_CONFIGS[host]
+            override = args.settings if host == "workbuddy" else args.cursor_settings
+            settings = (override or cfg["settings_default"]).expanduser().resolve()
+            sub_ok, msg = install_hook(
+                settings,
+                store_dir=store_dir,
+                dry_run=args.dry_run,
+                matcher=cfg["matcher"],
+                note=cfg["note"],
+            )
+            ok4 = ok4 and sub_ok
+            print(f"  [{host}] {msg}")
         if ok4 and not args.dry_run:
-            print("   提示：Hook 生效需在 WorkBuddy 面板审核并重启会话；修改前已备份 settings.json 为 *.bak-paladin")
+            print("   提示：Hook 生效需宿主审核/重载；修改前已备份 settings.json 为 *.bak-paladin")
 
     ok = ok1 and ok2 and ok3 and ok4
     print("\n" + ("✅ 接入完成：L1 内化层已就位，零人确认即可工作。" if ok else "❌ 接入未完成，见上面 FAIL/MISS 项。"))

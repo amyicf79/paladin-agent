@@ -192,6 +192,26 @@ def test_bash_heredoc_python_blocked(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
+# Shell 工具名（Cursor 走 Claude Code 兼容通道时，把 Claude 的 Bash 映射为 Shell）
+# --------------------------------------------------------------------------- #
+def test_shell_tool_name_dangerous_inline_python_blocked(tmp_path):
+    payload = {
+        "tool_name": "Shell",
+        "tool_input": {"command": "python -c \"import os as o; o.system('ls')\""},
+        "cwd": str(tmp_path),
+    }
+    code, err = run_hook(tmp_path, payload)
+    assert code == 2
+    assert "os.system" in err
+
+
+def test_shell_tool_name_plain_command_pass(tmp_path):
+    plain = {"tool_name": "Shell", "tool_input": {"command": "echo hello"}, "cwd": str(tmp_path)}
+    code, err = run_hook(tmp_path, plain)
+    assert code == 0 and err == ""
+
+
+# --------------------------------------------------------------------------- #
 # 非目标工具 / Fail-Open 与 Fail-Closed
 # --------------------------------------------------------------------------- #
 def test_non_target_tool_is_direct_pass(tmp_path):

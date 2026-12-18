@@ -13,7 +13,8 @@
   * Edit / MultiEdit：只扫本次改动引入的片段（new_string），不扫全文件——
     避免把文件里既有的合法代码（如 subprocess 跑测试/CI）一并误拦；
     片段无法解析时做高危模式兜底（不误杀局部编辑）
-  * Bash / run_terminal_cmd：仅提取内联 `python -c "..."` 与 `python - <<EOF` 代码做 AST 扫描
+  * Bash / Shell / run_terminal_cmd：仅提取内联 `python -c "..."` 与 `python - <<EOF` 代码做 AST 扫描
+    （Cursor 走 Claude Code 兼容通道时，把 Claude 的 Bash 工具映射为其 Shell 工具，故一并识别）
 
 已知未覆盖（诚实边界）：shell 重定向写 .py、非 .py 文件里的代码、pip/npm 等命令、
    以及不经过本 hook 的任何执行路径。真正的强制拦截需要宿主侧挂载 Hook / 代理层。
@@ -34,7 +35,7 @@ from paladin.experience.mcp_tools import PaladinTools
 from paladin.experience.store import CapsuleStore
 
 DEFAULT_STORE = "~/.paladin/capsules"
-TARGET_TOOLS = {"Write", "Edit", "MultiEdit", "Bash", "write_file", "run_terminal_cmd"}
+TARGET_TOOLS = {"Write", "Edit", "MultiEdit", "Bash", "Shell", "write_file", "run_terminal_cmd"}
 _PY_SUFFIXES = (".py", ".pyw")
 
 # 仅在 Edit 片段无法解析为 Python 时使用的高危模式兜底（避免局部编辑被误杀）。
@@ -147,7 +148,7 @@ def _collect_targets(
                     pre_violations.append(f"{path}#edit{idx}: {h}")
         return targets, pre_violations
 
-    if tool in ("Bash", "run_terminal_cmd"):
+    if tool in ("Bash", "Shell", "run_terminal_cmd"):
         command = str(tool_input.get("command") or "")
         for idx, code in enumerate(_extract_python_commands(command)):
             targets.append((f"Bash:inline-python[{idx}]", code))

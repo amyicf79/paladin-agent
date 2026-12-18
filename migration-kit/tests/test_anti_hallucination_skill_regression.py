@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -216,3 +217,58 @@ def test_bootstrap_dry_run_does_not_write(tmp_path):
     assert "DRY RUN" in p.stdout
     assert not soul.exists()
     assert not skills.exists()
+
+
+def test_bootstrap_hook_target_cursor_writes_claude_compatible(tmp_path):
+    """--hook --target cursor 写 ~/.claude/settings.json（Claude Code 兼容通道）。
+
+    Cursor 走官方第三方导入通道（.claude/settings.json），把 Claude 的 Bash 映射为
+    Shell，故 matcher 必须双写覆盖；格式为 hooks.PreToolUse（PascalCase + 嵌套 hooks）。
+    """
+    soul = tmp_path / "SOUL.md"
+    skills = tmp_path / "skills"
+    cs = tmp_path / "claude" / "settings.json"
+    p = _run_bootstrap(
+        soul, skills,
+        "--hook", "--target", "cursor", "--cursor-settings", str(cs), "--no-selfcheck",
+    )
+    assert p.returncode == 0, p.stdout + p.stderr
+    data = json.loads(cs.read_text(encoding="utf-8"))
+    entries = data["hooks"]["PreToolUse"]
+    assert len(entries) == 1
+    entry = entries[0]
+    assert "Shell" in entry["matcher"] and "Write" in entry["matcher"]
+    hook = entry["hooks"][0]
+    assert hook["type"] == "command"
+    assert "hook_entry.py" in hook["command"]
+    assert "--store" in hook["command"]
+
+    # 幂等：再跑一次应识别已挂、不重复追加
+    p2 = _run_bootstrap(
+        soul, skills,
+        "--hook", "--target", "cursor", "--cursor-settings", str(cs), "--no-selfcheck",
+    )
+    assert p2.returncode == 0, p2.stdout + p2.stderr
+    data2 = json.loads(cs.read_text(encoding="utf-8"))
+    assert len(data2["hooks"]["PreToolUse"]) == 1  # 未重复追加
+
+
+def test_bootstrap_hook_target_all_covers_both_hosts(tmp_path):
+    """--hook --target all 同时挂 workbuddy 与 cursor，两个配置都不重复、都正确。"""
+    soul = tmp_path / "SOUL.md"
+    skills = tmp_path / "skills"
+    wb = tmp_path / "wb" / "settings.json"
+    cs = tmp_path / "claude" / "settings.json"
+    p = _run_bootstrap(
+        soul, skills,
+        "--hook", "--target", "all",
+        "--settings", str(wb), "--cursor-settings", str(cs), "--no-selfcheck",
+    )
+    assert p.returncode == 0, p.stdout + p.stderr
+    wb_data = json.loads(wb.read_text(encoding="utf-8"))
+    cs_data = json.loads(cs.read_text(encoding="utf-8"))
+    assert len(wb_data["hooks"]["PreToolUse"]) == 1
+    assert len(cs_data["hooks"]["PreToolUse"]) == 1
+    # workbuddy matcher 不含 Shell，cursor matcher 含 Shell
+    assert "Shell" not in wb_data["hooks"]["PreToolUse"][0]["matcher"]
+    assert "Shell" in cs_data["hooks"]["PreToolUse"][0]["matcher"]
