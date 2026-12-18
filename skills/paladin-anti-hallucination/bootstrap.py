@@ -254,13 +254,16 @@ def install_cursor_hook(
     def _is_paladin(entry) -> bool:
         return isinstance(entry, dict) and "cursor_hook" in str(entry.get("command", ""))
 
-    # 幂等：preToolUse 与 beforeShellExecution 都已挂则跳过
-    if any(_is_paladin(e) for e in hooks.get("preToolUse", [])) and any(
-        _is_paladin(e) for e in hooks.get("beforeShellExecution", [])
+    def _points_at_current_entry(entry) -> bool:
+        return isinstance(entry, dict) and str(cursor_entry) in str(entry.get("command", ""))
+
+    # 幂等：preToolUse 与 beforeShellExecution 都已挂且指向当前仓库脚本才跳过
+    if any(_points_at_current_entry(e) for e in hooks.get("preToolUse", [])) and any(
+        _points_at_current_entry(e) for e in hooks.get("beforeShellExecution", [])
     ):
         return True, f"  skip: 已挂 Paladin Cursor hook"
 
-    # 合并：保留已有非 paladin 的 hook，追加 paladin 的两条
+    # 合并：移除旧/半成品的 paladin hook（command 指向别处或脚本缺失），追加当前仓库的两条
     pre = [e for e in hooks.get("preToolUse", []) if not _is_paladin(e)]
     pre.append({"command": pre_cmd, "matcher": matcher})
     shell = [e for e in hooks.get("beforeShellExecution", []) if not _is_paladin(e)]
