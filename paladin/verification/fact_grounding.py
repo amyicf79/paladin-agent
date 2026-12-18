@@ -99,7 +99,20 @@ def grounding_adapter(
         if same_value:
             matched.append(f"source contains {atom['token']!r} in matching context {atom['prefix']!r}")
             continue
-        # 同上下文、同单位、不同数值 = 明确反证
+        # 同值兜底：来源任意位置已有该数值（同单位），只是上下文写法不同
+        # （如断言「肌酐检查值为 104」vs 表格「肌酐(CREA) | 104」）——数值确实出现，
+        # 就绝不是「来源明确反驳」。缺证据上下文只能判 unverified，不能 blocks。
+        same_value_anywhere = [
+            s for s in source_atoms
+            if s["num"] == atom["num"] and s["unit"] == atom["unit"]
+        ]
+        if same_value_anywhere:
+            unsupported.append(
+                f"{atom['token']!r} present in source but context differs "
+                f"(claim {atom['prefix']!r}); not a contradiction"
+            )
+            continue
+        # 明确反证必须「上下文兼容 + 同单位 + 数值不同」且来源无该数值。
         counter = [
             s for s in source_atoms
             if s["num"] != atom["num"] and s["unit"] == atom["unit"]

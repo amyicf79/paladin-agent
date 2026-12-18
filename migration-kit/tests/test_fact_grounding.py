@@ -108,3 +108,25 @@ def test_registered_adapter_visible():
     from paladin.verification.claim import available_adapters
 
     assert "source_grounding" in available_adapters()
+
+
+# --------------------------------------------------------------------------- #
+# 回归：同值不同上下文写法不能误判为「明确反证」（真实腾讯文档踩到）
+# 断言「肌酐检查值为 104」vs 表格「肌酐(CREA) | 104」——数值在来源里，
+# 只是前缀写法不同；旧逻辑把别处日期数字当反证，误判 BLOCKED（把对的说成错的）。
+# --------------------------------------------------------------------------- #
+def test_same_value_different_context_not_blocked():
+    source = (
+        "| 检查项目 | 2026/01/13 | 2026/04/14 |\n"
+        "| --- | --- | --- |\n"
+        "| 肌酐 (CREA) | 104 μmol/L | 93 μmol/L | 下降了 |\n"
+    )
+    r = _ground("肌酐检查值为 104 μmol/L", source)
+    assert r.status is not ClaimStatus.BLOCKED  # 绝不能把「对的」说成「明确反证」
+    assert r.status is ClaimStatus.UNVERIFIED   # 数值在、上下文写法不同 -> 留白
+
+
+def test_contradiction_still_blocked_when_value_absent():
+    """同上下文、来源无该值时反证仍成立——保住 1999/2003 契约。"""
+    r = _ground("公司成立于 1999 年", "公司成立于 2003 年。")
+    assert r.status is ClaimStatus.BLOCKED
