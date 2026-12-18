@@ -173,7 +173,7 @@ def test_parent_not_found(tools):
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("code,needle", [
     ("import os\nos.system('rm -rf /')\n", "os.system"),
-    ("import subprocess\nsubprocess.Popen(['ls'])\n", "subprocess"),
+    ("import subprocess\nsubprocess.Popen(['rm', '-rf', '/'])\n", "dangerous command"),
     ("eval('1+1')\n", "eval"),
     ("open('/etc/passwd').read()\n", "outside allowed roots"),
     ("import socket\ns = socket.socket()\n", "network module"),

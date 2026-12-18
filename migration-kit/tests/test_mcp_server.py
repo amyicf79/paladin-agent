@@ -135,7 +135,7 @@ def test_full_gate_loop_over_stdio(tmp_path):
     ("from os import system\nsystem('ls')\n", "os.system"),
     ("import os as o\no.system('ls')\n", "os.system"),
     ("import os\ngetattr(os, 'system')('ls')\n", "getattr(os, 'system')"),
-    ("import subprocess as sp\nsp.run(['ls'])\n", "subprocess.run"),
+    ("import subprocess as sp\nsp.run(['rm', '-rf', '/'])\n", "dangerous command"),
 ])
 def test_verify_code_blocks_direct_alias_and_getattr_bypass(server, code, needle):
     _, v = call_tool(server, "verify_code", {"code": code})

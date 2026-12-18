@@ -185,6 +185,50 @@ _BANNED_ATTRS = {
 }
 _PROC_ATTRS = {"subprocess": {"run", "call", "check_call", "check_output", "Popen"}, "os": {"spawnl", "spawnv", "spawnvp", "spawnve"}, "multiprocessing": {"Process", "Pool"}}
 
+# 字面量可判的「危险命令」首词黑名单：subprocess 只拦这些。合法命令（pytest/git/pip…）
+# 与动态命令（参数是变量，静态无法判断）一律放行——符合三态「有明确反证才 blocked」。
+_DANGEROUS_COMMANDS = {
+    "rm", "del", "erase", "rd", "rmdir", "deltree",
+    "format", "mkfs", "fdisk", "diskpart", "parted",
+    "shutdown", "reboot", "halt", "poweroff",
+    "taskkill", "kill", "pkill", "killall",
+    "dd", "wmic", "reg", "sc",
+}
+
+
+def _command_first_token(arg: Any) -> Optional[str]:
+    """从 subprocess 命令参数里提取首词（命令名，小写、去路径、去扩展名）。
+
+    只能静态判定的字面量（字符串 / 字符串列表/元组）才返回；动态参数返回 None
+    （调用方按 fail-open 放行）。
+    """
+    if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+        parts = arg.value.split()
+        if not parts:
+            return None
+        token = parts[0]
+    elif isinstance(arg, (ast.List, ast.Tuple)):
+        elts = list(arg.elts)
+        if not elts or not isinstance(elts[0], ast.Constant) or not isinstance(elts[0].value, str):
+            return None
+        token = elts[0].value
+    else:
+        return None
+    token = token.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    for suffix in (".exe", ".com", ".bat", ".cmd", ".sh"):
+        if token.endswith(suffix):
+            token = token[: -len(suffix)]
+            break
+    return token
+
+
+def _is_dangerous_subprocess(node: ast.Call) -> bool:
+    """subprocess 调用是否「字面量危险命令」——有明确反证才拦。"""
+    if not node.args:
+        return False
+    token = _command_first_token(node.args[0])
+    return token is not None and token in _DANGEROUS_COMMANDS
+
 
 def _is_under(path: Path, roots: List[Path]) -> bool:
     try:
@@ -238,13 +282,13 @@ def _scan_policy(
                 root = alias.name.split(".")[0]
                 if root in _NETWORK_MODULES and not allow_network:
                     violations.append(f"network module import blocked: {alias.name}")
-                if root in _PROC_MODULES and not allow_subprocess:
+                if root in _PROC_MODULES and root != "subprocess" and not allow_subprocess:
                     violations.append(f"process/ffi module import blocked: {alias.name}")
         elif isinstance(node, ast.ImportFrom):
             root = (node.module or "").split(".")[0]
             if root in _NETWORK_MODULES and not allow_network:
                 violations.append(f"network module import blocked: {node.module}")
-            if root in _PROC_MODULES and not allow_subprocess:
+            if root in _PROC_MODULES and root != "subprocess" and not allow_subprocess:
                 violations.append(f"process/ffi module import blocked: {node.module}")
         # 危险调用
         elif isinstance(node, ast.Call):
@@ -256,15 +300,15 @@ def _scan_policy(
                 mod, attr = attr_imports[fn.id]
                 if attr in _BANNED_ATTRS.get(mod, ()):
                     violations.append(f"dangerous call blocked: {mod}.{attr}() (imported as {fn.id})")
-                elif attr in _PROC_ATTRS.get(mod, ()) and not allow_subprocess:
-                    violations.append(f"process call blocked: {mod}.{attr}() (imported as {fn.id})")
+                elif attr in _PROC_ATTRS.get(mod, ()) and not allow_subprocess and _is_dangerous_subprocess(node):
+                    violations.append(f"dangerous command blocked: {mod}.{attr}(...) (imported as {fn.id})")
             elif isinstance(fn, ast.Attribute):
                 base = fn.value.id if isinstance(fn.value, ast.Name) else None
                 real_base = _real_module(base)
                 if real_base and fn.attr in _BANNED_ATTRS.get(real_base, ()):
                     violations.append(f"dangerous call blocked: {real_base}.{fn.attr}()")
-                elif real_base and fn.attr in _PROC_ATTRS.get(real_base, ()) and not allow_subprocess:
-                    violations.append(f"process call blocked: {real_base}.{fn.attr}()")
+                elif real_base and fn.attr in _PROC_ATTRS.get(real_base, ()) and not allow_subprocess and _is_dangerous_subprocess(node):
+                    violations.append(f"dangerous command blocked: {real_base}.{fn.attr}(...)")
             # getattr(os, "system")(...) 绕过
             if (
                 isinstance(fn, ast.Name) and fn.id == "getattr"
