@@ -1,0 +1,150 @@
+"""防幻觉 Skill 脚本回归：仓库内副本与 verify_code 同源，锁定真实样本与已知边界。
+
+Skill 脚本是 verify_code 规则的手工副本，本文件用同一批样本做判定级 + 消息级对比，
+规则改动导致两边漂移时会失败。不依赖用户级 ~/.workbuddy 副本，CI 可自包含运行。
+"""
+from __future__ import annotations
+
+import importlib.util
+import io
+import sys
+from pathlib import Path
+from typing import List
+
+import pytest
+
+from paladin.experience.mcp_tools import PaladinTools
+from paladin.experience.store import CapsuleStore
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SKILL_SCRIPT = REPO_ROOT / "skills" / "paladin-anti-hallucination" / "scripts" / "verify_imports.py"
+
+# 本轮真实踩过的幻觉，期望两边都拦
+REAL_HALLUCINATIONS = [
+    (
+        "from paladin.entropy_budget import EntropyBudget\n",
+        "module 'paladin.entropy_budget' not found",
+    ),
+    (
+        "from paladin.gating.metacognition_gate import decide\n",
+        "has no symbol 'decide'",
+    ),
+    (
+        "from paladin.gating.entropy_budget import compute_budget\n",
+        "has no symbol 'compute_budget'",
+    ),
+]
+
+# 正确 API，期望两边都放行（防误杀）
+REAL_API = (
+    "from paladin.gating.entropy_budget import EntropyBudget\n"
+    "from paladin.gating.metacognition_gate import MetacognitionGate\n"
+    "from paladin.experience_store import Experience\n"
+    "from paladin.cli import main\n"
+    "print(EntropyBudget, MetacognitionGate, Experience, main)\n"
+)
+
+# 静态核验已知盲区：锁定行为，避免误以为这些也能被拦
+BOUNDARY_CASES = [
+    "from paladin.experience_store import Experience\nexp = Experience()\nexp.action = 'buy'\n",
+    "from paladin.cli import main\nmain(['validate'])\n",
+    "from paladin.experience.capsule import *\nprint(CapsuleStatus)\n",
+]
+
+
+@pytest.fixture(scope="module")
+def skill_script():
+    spec = importlib.util.spec_from_file_location("paladin_verify_imports_under_test", SKILL_SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def tools(tmp_path):
+    return PaladinTools(CapsuleStore(tmp_path / "caps"), cwd=str(REPO_ROOT))
+
+
+def _skill_messages(violations: List[dict]) -> List[str]:
+    return [str(v["message"]) for v in violations]
+
+
+def _verify(tools, code: str) -> dict:
+    return tools.verify_code({
+        "code": code,
+        "policy": {"check_references": True, "reference_roots": [str(REPO_ROOT)]},
+    })
+
+
+@pytest.mark.parametrize("code,fragment", REAL_HALLUCINATIONS)
+def test_real_hallucinations_blocked_by_both(skill_script, tools, code, fragment):
+    sv = skill_script.check_source(code, root=REPO_ROOT)
+    rv = _verify(tools, code)
+    assert sv, f"skill script missed: {code}"
+    assert rv["passed"] is False, rv["violations"]
+    assert any(fragment in m for m in _skill_messages(sv)), sv
+    assert any(fragment in v for v in rv["violations"]), rv["violations"]
+    # 同源要求：undefined_reference 的文本也必须一致，不只是判定一致
+    assert _skill_messages(sv) == rv["violations"], (sv, rv["violations"])
+
+
+def test_syntax_error_blocked_by_both(skill_script, tools):
+    code = "def f(:\n    pass\n"
+    sv = skill_script.check_source(code, root=REPO_ROOT)
+    rv = _verify(tools, code)
+    assert sv and "SyntaxError" in _skill_messages(sv)[0]
+    assert rv["passed"] is False
+    assert any(v.startswith("SyntaxError:") for v in rv["violations"])
+
+
+def test_real_api_passes_both(skill_script, tools):
+    assert skill_script.check_source(REAL_API, root=REPO_ROOT) == []
+    rv = _verify(tools, REAL_API)
+    assert rv["passed"] is True and rv["violations"] == [], rv["violations"]
+
+
+@pytest.mark.parametrize("code", BOUNDARY_CASES)
+def test_known_static_boundaries_are_documented_by_tests(skill_script, tools, code):
+    """属性级 / CLI 子命令 / 星号导入不在静态核验能力内：通过 ≠ 行为正确。"""
+    assert skill_script.check_source(code, root=REPO_ROOT) == []
+    rv = _verify(tools, code)
+    assert rv["passed"] is True and rv["violations"] == [], rv["violations"]
+
+
+def test_nearest_neighbour_suggestions_stay_clean(skill_script, tools):
+    """双实现都必须给出真目标，且不输出公共前缀噪声 / 无关建议。"""
+    bad_mod = "from paladin.entropy_budget import EntropyBudget\n"
+    assert any(
+        "paladin.gating.entropy_budget" in m
+        for m in _skill_messages(skill_script.check_source(bad_mod, root=REPO_ROOT))
+    )
+    assert any("paladin.gating.entropy_budget" in v for v in _verify(tools, bad_mod)["violations"])
+
+    bad_sym = "from paladin.gating.entropy_budget import compute_budget\n"
+    assert any(
+        "compute_entropy" in m
+        for m in _skill_messages(skill_script.check_source(bad_sym, root=REPO_ROOT))
+    )
+    assert any("compute_entropy" in v for v in _verify(tools, bad_sym)["violations"])
+
+    for code in ("import configs\n", "from myproj.core import X\n"):
+        sv = skill_script.check_source(code, root=REPO_ROOT)
+        rv = _verify(tools, code)
+        assert sv and rv["passed"] is False, (code, sv, rv["violations"])
+        assert all("did you mean" not in m for m in _skill_messages(sv)), sv
+        assert all("did you mean" not in v for v in rv["violations"]), rv["violations"]
+
+
+@pytest.mark.parametrize(
+    "source,root,expected",
+    [
+        (REAL_API, REPO_ROOT, 0),
+        ("from paladin.entropy_budget import EntropyBudget\n", REPO_ROOT, 1),
+        ("", REPO_ROOT.parent / "no-such-root", 2),
+    ],
+)
+def test_skill_cli_exit_codes(skill_script, monkeypatch, source, root, expected):
+    """规程承诺的 0 / 1 / 2 退出码必须成立。"""
+    monkeypatch.setattr(sys, "stdin", io.StringIO(source))
+    assert skill_script.main(["-", "--root", str(root)]) == expected

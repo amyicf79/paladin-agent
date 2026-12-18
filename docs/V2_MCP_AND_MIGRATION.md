@@ -4,7 +4,7 @@
 > `paladin/experience/capsule.py`、`store.py`、`migration.py`、`mcp_tools.py`，
 > 以及 `paladin/integrations/paladin_mcp_server.py`（stdio JSON-RPC 2.0 门禁 server，替换旧 v0.1）；
 > 离线迁移命令并入 `paladin migrate-experience <store_dir> [--apply]`。
-> 测试：`paladin-agent-repo/migration-kit/tests/` 共 **139 passed**（Python 3.12 / pytest，零第三方依赖）。
+> 测试：`paladin-agent-repo/migration-kit/tests/` 共 **151 passed**（Python 3.12 / pytest，零第三方依赖）。
 
 ---
 
@@ -133,7 +133,7 @@ paladin seed-examples --store ~/.paladin/capsules   # 写入 4 条防幻觉种�
 
 ```bash
 cd paladin-agent-repo/migration-kit
-python -m pytest -q           # 139 passed（8 冒烟 + 74 v2 + 1 CLI + 4 读取投影 + 4 写入 v2 + 15 check_budget 信号 + 15 PreToolUse Hook + 18 存在性核验/种子胶囊/最近邻建议）
+python -m pytest -q           # 151 passed（8 冒烟 + 74 v2 + 1 CLI + 4 读取投影 + 4 写入 v2 + 15 check_budget 信号 + 15 PreToolUse Hook + 30 存在性核验/种子胶囊/最近邻建议/Skill 同源回归）
 ```
 
 ## 五、读取侧 v2 投影（与旧 `experience_store` 共存）
@@ -258,7 +258,8 @@ Bash 内联 `python -c` 与 heredoc、普通 Bash 不建 store、Fail-Open 与 `
 
 **WorkBuddy 侧 Skill 分发**：`skills/paladin-anti-hallucination/`（`SKILL.md` + `scripts/verify_imports.py`，零依赖）
 把同一套规则带给 WorkBuddy：三条铁律（无证据不写存在性断言 / 落盘 `.py` 前核验 / 结论分「已验证 / 未核实」）+ 脚本（报错同样附建议）。
-复制到 `~/.workbuddy/skills/` 即被 WorkBuddy 发现。局限：脚本是 `verify_code` 规则的独立副本（手工同源），需两边同步修改。
+复制到 `~/.workbuddy/skills/` 即被 WorkBuddy 发现。脚本仍是 `verify_code` 规则的独立副本，但 `migration-kit/tests/test_anti_hallucination_skill_regression.py`
+用真实幻觉样本对两边做判定级 + 违规文本级对比，改动导致漂移会失败；还锁定三类静态盲区（属性级 / CLI 子命令 / 星号导入）与 `0/1/2` 退出码。
 
 **诚实边界**：存在性核验只能发现「模块 / 顶层符号不存在」这类结构性幻觉，发现不了属性级（如 `exp.action`）和运行时语义错误；
 依赖动态 `__getattr__` / 星号导入的模块会被跳过；Hook 调用 verify_code 时使用真实 cwd 做根目录，未覆盖 shell 重定向写文件等路径。
