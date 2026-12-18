@@ -1,27 +1,18 @@
-# Paladin — AI-Native Application Scaffolding
+# Paladin — AI 的门禁 · MCP Gate
 
-*零依赖脚手架 · 工具合成 · 沙箱验证* / *Zero-dependency scaffolding · Tool synthesis · Sandbox validation*
+[![CI](https://github.com/amyicf79/paladin-agent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/amyicf79/paladin-agent/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.10%2B-blue)
+![Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)
+![License](https://img.shields.io/badge/license-Apache_2.0-lightgrey)
 
-Paladin is the open-source engineering core behind [IXNO](https://ixno.com/) — a gene-pool powered AI orchestration framework. It treats the *model as a first-class citizen* and provides a scaffolding + validation toolchain for building robust AI agents.
+**Zero-dependency MCP gate for AI coding agents: AST safety check, budget circuit-breaker, and cross-agent experience capsules.**
 
-Paladin 是 IXNO 基因池背后的开源工程内核。它把 *模型作为第一等公民*，为构建健壮的 AI Agent 提供脚手架 + 验证工具链。
+Paladin 不是又一个 Agent，而是挂在 Claude Code / Cursor 等编码 Agent 前面的**零依赖门禁**（stdio MCP Server，JSON-RPC 2.0）：
+落在经验库里的是**经验胶囊（Schema v2）**，必须经另一个 Agent 独立复现才会从隔离区晋升为可用；生成的代码先过 AST 静态安检，重试前先过预算熔断。
 
-## ✨ Features / 特性
+> 零第三方依赖（纯标准库）· Python ≥ 3.10 · Apache-2.0 · 91 passed pytest
 
-| *English* | *中文* |
-| --- | --- |
-| Zero-dependency scaffolding (stdlib only) | 零依赖脚手架（仅标准库） |
-| Tool synthesis via LLM codegen | 基于 LLM 代码生成的工具合成 |
-| Sandboxed tool validation | 沙箱工具验证 |
-| Multi-model adapters (DeepSeek / Ollama / Qwen) | 多模型适配器 |
-| Entropy budget & metacognition gating | 熵预算与元认知门控 |
-| Strategy marketplace & experience graph | 策略市场与经验图谱 |
-
-## 🚀 Quick Start / 快速开始
-
-### Installation / 安装
-
-建议使用 Python 3.10 及以上版本：
+## ⚡ 30 秒接入
 
 ```bash
 git clone https://github.com/amyicf79/paladin-agent.git
@@ -29,47 +20,7 @@ cd paladin-agent
 pip install -e .
 ```
 
-### Configuration / 配置
-
-模型密钥通过环境变量读取，请勿硬编码：
-
-```bash
-export DEEPSEEK_API_KEY="your-key-here"  # 可选，使用 DeepSeek 适配器时配置
-# 或使用本地 Ollama
-export OLLAMA_BASE_URL="http://localhost:11434"
-```
-
-也可以在 `paladin.toml` 中配置：
-
-```toml
-[models]
-deepseek_api_key = ""  # 留空时默认从环境变量读取
-```
-
-### Minimal Usage / 最小用法
-
-```python
-from paladin import create_app
-
-app = create_app()
-# 注册工具、执行沙箱验证与编排调度
-```
-
-### CLI & Benchmark / 命令行与基准测试
-
-```bash
-paladin --help                                   # 查看可用命令
-paladin init my_project                          # 创建脚手架项目
-paladin migrate-experience <store_dir>           # 预览 v1 → Schema v2 经验迁移（默认 dry-run）
-paladin migrate-experience <store_dir> --apply   # 备份 .v1.bak 后原地升级
-python3 benchmarks/simulation_benchmark.py       # 运行仿真/基准测试，检查核心模块状态
-```
-
-### MCP Gate v2 / 门禁
-
-`paladin/integrations/paladin_mcp_server.py` 是零依赖 stdio MCP server（JSON-RPC 2.0），
-暴露 5 个门禁工具：`recall_experience`、`check_budget`、`verify_code`、`record_experience`、`report_outcome`。
-经验胶囊默认存放在 `~/.paladin/capsules`（可用 `--store` 或 `PALADIN_CAPSULE_DIR` 覆盖）。
+在 MCP 客户端（Claude Code / Cursor 等）配置里加上：
 
 ```json
 {
@@ -82,22 +33,57 @@ python3 benchmarks/simulation_benchmark.py       # 运行仿真/基准测试，�
 }
 ```
 
-> 当前为 advisory 门禁：工具需要模型主动调用；`verify_code` 是 AST 静态安检而非隔离沙箱，
+经验胶囊默认存放在 `~/.paladin/capsules`（可用 `--store` 或 `PALADIN_CAPSULE_DIR` 覆盖）。
+
+## 🛡 门禁闭环（5 个 MCP Tools）
+
+`recall_experience → check_budget → verify_code → record_experience → report_outcome`
+
+| 工具 | 何时调 | 关键出参 |
+|---|---|---|
+| `recall_experience` | 遇错 / 复杂任务开局 | `matched`, `exact_env_match`, `capsules[]`, `recommendation` |
+| `check_budget` | 重试前 / 调贵模型前 | `decision`, `reason`, `entropy_score`, `suggested_model_tier`, `max_retries_left` |
+| `verify_code` | 执行生成代码前 | `passed`, `sandbox_policy_passed`, `violations[]`, `evidence{}` |
+| `record_experience` | 解决新问题且验证通过后 | `capsule_id`, `status`, `initial_reputation`, `env_fingerprint` |
+| `report_outcome` | 采纳胶囊后（无论成败） | `previous_status`, `new_status`, `new_reputation_score`, `action_taken` |
+
+### 为什么可信：Schema v2 经验胶囊
+
+- **默认隔离**：新记录 `status=quarantine`、`reputation=0.5`，不会直接进入推荐。
+- **跨 Agent 独立复现才晋升**：`report_outcome` 必须带 `agent`；由另一 Agent 复现成功才转 `active`。
+- **自带复现证据无效**：`record_experience` 强制清零 `evidence.reproduction_count/reproduced_by`。
+- **失败会中毒**：成功 `+0.12*(1-score)`，失败 `-0.22*score-0.05`；连续 2 次失败或分数 < 0.25 → `poisoned`。
+- **双读单写**：v1 存量文件读取时投影为 v2 视图（不主动改盘）；新写入默认落 v2（`cap_*.json`），
+  设 `PALADIN_WRITE_SCHEMA=v1` 可秒级回退旧格式。
+- **AST 安检**：别名追踪（`import os as o` / `from os import system`）与 `getattr` 绕过都会被拦截。
+
+> 当前为 **advisory 门禁**：工具需要模型主动调用；`verify_code` 是 AST 静态安检而非隔离沙箱，
 > `check_budget` 为 v2-lite 启发式。强制拦截（代理 / hook）与真实预算门控在后续阶段接入。
+
+## 🧪 验证与命令行
+
+```bash
+# 测试（在 migration-kit 目录下运行）
+cd migration-kit && python -m pytest -q          # 91 passed
+
+# CLI
+paladin --help
+paladin init my_project                          # 创建脚手架项目
+paladin run "给这个仓库加个健康检查接口" --mock      # 执行自然语言任务（mock 后端）
+paladin migrate-experience <store_dir>           # 预览 v1 → Schema v2 迁移（默认 dry-run）
+paladin migrate-experience <store_dir> --apply   # 备份 .v1.bak 后原地升级
+python3 benchmarks/simulation_benchmark.py       # 仿真 / 基准测试
+```
 
 ## 🧩 Architecture / 架构
 
-paladin-agent 采用"核心运行时包 + 功能演进与评估脚本"的分层组织方式，核心关注工具生成安全化、模型调用可控化和历史经验可复用化。
+核心运行时包 `paladin/`（40 模块）+ 功能演进与评估脚本。关注工具生成安全化、模型调用可控化、历史经验可复用化。
 
-### 核心模块划分
-
-- **核心编排与模型适配**（`commander/`、`dispatcher/`、`models/`、`adapters/`）：负责任务拆解与分发、多模型后端（DeepSeek / Ollama / Qwen）统一接入，以及配置与运行时上下文管理。
-- **工具合成、校验与自修复**（`codegen.py`、`validator.py`、`repair.py`、`loader.py`）：根据任务需求动态生成工具代码，经过静态/规则校验与零依赖加载；当校验未通过时，结合错误信息触发修复流程。
-- **预算门控与自适应调度**（`entropy_budget.py`、`metacognition_gate.py`、`adaptive_epsilon.py`、`cascade_scheduler.py`）：控制推理与探索开销，在"尝试新策略/合成新工具"与"走稳妥既有路径"之间做动态权衡。
-- **经验图谱、策略选择与评估**（`experience_graph.py`、`experience_store.py`、`experience_market.py`、`strategy_optimizer.py`、`reputation_tracker.py`、`simulation_benchmark.py`）：将过往执行经验与策略表现结构化沉淀，支持检索复用、效果评估与基准对比。
-- **可观测性与外部接入**（`trace.py`、`audit_web.py`、`paladin_mcp_server.py`、`paladin_adapter.py`）：记录执行轨迹、提供审计入口，并支持对外暴露能力或接入上层业务系统。
-
-### 关键数据流转
+- **核心编排与模型适配**（`commander/`、`dispatcher/`、`models/`、`adapters/`）：任务拆解与分发、多模型后端（DeepSeek / Ollama / Qwen）统一接入。
+- **工具合成、校验与自修复**（`codegen.py`、`validator.py`、`repair.py`、`loader.py`）：动态生成工具代码，静态/规则校验与零依赖加载，失败触发修复。
+- **预算门控与自适应调度**（`entropy_budget.py`、`metacognition_gate.py`、`adaptive_epsilon.py`、`cascade_scheduler.py`）：控制推理与探索开销。
+- **经验图谱、策略选择与评估**（`experience/`、`experience_store.py`、`experience_graph.py`、`experience_market.py`、`strategy_optimizer.py`、`reputation_tracker.py`）：经验胶囊沉淀、检索复用、效果评估。
+- **可观测性与外部接入**（`trace.py`、`audit_web.py`、`integrations/paladin_mcp_server.py`、`integrations/paladin_adapter.py`）：轨迹审计、MCP 门禁、对外接入。
 
 ```text
 用户任务 / 外部调用
@@ -113,16 +99,23 @@ paladin-agent 采用"核心运行时包 + 功能演进与评估脚本"的分层�
                                       轨迹记录与经验沉淀 (trace / experience_graph / store)
 ```
 
+## 📚 文档
+
+- [docs/V2_MCP_AND_MIGRATION.md](docs/V2_MCP_AND_MIGRATION.md) — v2 门禁契约、Schema v2 胶囊、v1 迁移与投影层
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — 模块分层与数据流
+- [docs/ECOSYSTEM.md](docs/ECOSYSTEM.md) — 生态与接入
+- [llms.txt](llms.txt) — 给 AI 编码工具/搜索引擎的纯文本索引
+
 ## 🤝 Ecosystem / 生态
 
-- **IXNO Cloud** — the private gene pool API (search/push) that Paladin connects to. Register at ixno.com. / 私有基因池 API，Paladin 连接的数据层。
-- **ixno-sdk (Python)** — thin client for the IXNO Cloud API. / IXNO 云端 API 的 Python 轻客户端。
+- **IXNO Cloud** — the private gene pool API (search/push) that Paladin connects to. Register at ixno.com. / 私有基因池 API。
+- **ixno-sdk (Python)** — thin client for the IXNO Cloud API.
 - **ixno-sdk-ts (TypeScript)** — same client for the TS ecosystem.
 
 ## 📄 License / 许可
 
-See LICENSE.
+Apache License 2.0，见 [LICENSE](LICENSE)。
 
 ---
 
-Paladin · AI-Native Scaffolding · model as first-class citizen
+Paladin · AI 的门禁 · MCP Gate · model as first-class citizen

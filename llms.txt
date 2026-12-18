@@ -1,0 +1,67 @@
+# Paladin — AI 的门禁 / MCP Gate
+
+> Zero-dependency MCP gate (stdio JSON-RPC 2.0) for AI coding agents: cross-agent experience capsules (Schema v2), AST static safety check, budget circuit-breaker, and outcome reporting. Python >= 3.10, stdlib only, Apache-2.0.
+
+Repo: https://github.com/amyicf79/paladin-agent
+
+## What it is
+
+Paladin is NOT another agent. It is a gate that sits in front of coding agents (Claude Code, Cursor, etc.) and is exposed as an MCP server with 5 tools:
+
+- `recall_experience(query, env{os_name, python_version})` -> matched, exact_env_match, capsules[], recommendation
+- `check_budget(task_id, action_type, attempt_count)` -> decision, reason, entropy_score, suggested_model_tier, max_retries_left
+- `verify_code(code | file_path)` -> passed, sandbox_policy_passed, violations[], evidence{}
+- `record_experience(trigger_pattern, solution_summary, solution_steps, env, source_agent)` -> capsule_id, status, initial_reputation, env_fingerprint
+- `report_outcome(capsule_id, outcome, agent)` -> previous_status, new_status, new_reputation_score, action_taken
+
+Closed loop: recall_experience -> check_budget -> verify_code -> record_experience -> report_outcome.
+
+## Honest limits
+
+- Advisory gate: tools must be invoked by the model; no hard enforcement hook yet.
+- `verify_code` is AST static analysis (catches aliases and getattr bypasses), NOT an isolated sandbox.
+- `check_budget` is a v2-lite heuristic, not wired into entropy_budget.py / metacognition_gate.py yet.
+
+## Schema v2 Experience Capsule
+
+- Status lifecycle: QUARANTINE -> ACTIVE -> DEPRECATED | POISONED.
+- New records start QUARANTINE with reputation 0.5; self-reported success never promotes.
+- Promotion requires independent reproduction by another agent via `report_outcome(agent=...)`.
+- Success: score += 0.12 * (1 - score). Failure: score -= 0.22 * score + 0.05.
+- Two consecutive failures or score < 0.25 -> POISONED.
+- Dual-read, single-write: v1 files are projected on read; default read includes ACTIVE only,
+  optional flags include_quarantine / include_poisoned / include_deprecated.
+- New writes default to Schema v2 (`cap_*.json`); `PALADIN_WRITE_SCHEMA=v1` rolls back instantly.
+
+## Install and run
+
+    git clone https://github.com/amyicf79/paladin-agent.git
+    cd paladin-agent
+    pip install -e .
+    python -m paladin.integrations.paladin_mcp_server --store ~/.paladin/capsules
+
+MCP config:
+
+    {
+      "mcpServers": {
+        "paladin-gate": {
+          "command": "python",
+          "args": ["-m", "paladin.integrations.paladin_mcp_server", "--store", "~/.paladin/capsules"]
+        }
+      }
+    }
+
+## CLI
+
+- `paladin init <name>` — scaffold a project
+- `paladin run "<prompt>" --mock` — run a task with mock backend (no API key needed)
+- `paladin migrate-experience <store_dir>` — dry-run v1 -> v2 migration preview
+- `paladin migrate-experience <store_dir> --apply` — back up as .v1.bak then migrate in place
+- `cd migration-kit && python -m pytest -q` — 91 passed (Python 3.12)
+
+## Docs
+
+- docs/V2_MCP_AND_MIGRATION.md — v2 gate contract, Schema v2 capsule, v1 migration, read projection
+- docs/ARCHITECTURE.md — module layers and data flow
+- docs/ECOSYSTEM.md — ecosystem and integration
+- README.md — quick start and full overview
