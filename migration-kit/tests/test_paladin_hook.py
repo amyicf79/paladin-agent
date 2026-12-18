@@ -192,7 +192,7 @@ def test_bash_heredoc_python_blocked(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
-# Shell 工具名（Cursor 走 Claude Code 兼容通道时，把 Claude 的 Bash 映射为 Shell）
+# Shell 工具名（Cursor 原生 beforeShellExecution 经 cursor_hook.py 归一化为 Shell）
 # --------------------------------------------------------------------------- #
 def test_shell_tool_name_dangerous_inline_python_blocked(tmp_path):
     payload = {

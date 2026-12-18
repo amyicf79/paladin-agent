@@ -14,7 +14,7 @@
     避免把文件里既有的合法代码（如 subprocess 跑测试/CI）一并误拦；
     片段无法解析时做高危模式兜底（不误杀局部编辑）
   * Bash / Shell / run_terminal_cmd：仅提取内联 `python -c "..."` 与 `python - <<EOF` 代码做 AST 扫描
-    （Cursor 走 Claude Code 兼容通道时，把 Claude 的 Bash 工具映射为其 Shell 工具，故一并识别）
+    （Shell 是 Cursor 原生 beforeShellExecution 事件经 cursor_hook.py 归一化后的工具名）
 
 已知未覆盖（诚实边界）：shell 重定向写 .py、非 .py 文件里的代码、pip/npm 等命令、
    以及不经过本 hook 的任何执行路径。真正的强制拦截需要宿主侧挂载 Hook / 代理层。

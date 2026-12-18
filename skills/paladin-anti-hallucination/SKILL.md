@@ -161,10 +161,10 @@ paladin verify-research --text "营收增长 30%" --sources-json sources.json
 
 「实时」有两条路，都零人确认可用：
 
-- **工具级 Hook（首选，真无感）**：WorkBuddy / Cursor 都兼容 Claude Code Hook 协议，
-  一条命令 `bootstrap.py --hook --target workbuddy|cursor|all` 挂 PreToolUse 硬门禁——
-  AI 写 `.py` / 改代码 / 跑内联 Python 时被自动核验，无需「想起」要验。
-  （Cursor 走 `~/.claude/settings.json` 官方第三方导入通道，默认开启即生效。）
+- **工具级 Hook（首选，真无感）**：一条命令 `bootstrap.py --hook --target workbuddy|cursor|all`
+  挂 PreToolUse 硬门禁——AI 写 `.py` / 改代码 / 跑内联 Python 时被自动核验，无需「想起」要验。
+  WorkBuddy 走 Claude Code 协议（`~/.workbuddy/settings.json`）；Cursor 走原生 `~/.cursor/hooks.json`
+  （`cursor_hook.py` 薄适配层归一化，文件工具名 Write/StrReplace，shell 走 beforeShellExecution）。
 - **执行循环硬节拍（兜底）**：即使不挂 Hook，也内嵌在每次落盘后。每写一步就走一遍这个节拍，
   不要攒到最后交付前才想起验一次：
 

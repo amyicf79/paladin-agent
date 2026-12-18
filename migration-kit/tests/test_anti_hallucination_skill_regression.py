@@ -219,56 +219,70 @@ def test_bootstrap_dry_run_does_not_write(tmp_path):
     assert not skills.exists()
 
 
-def test_bootstrap_hook_target_cursor_writes_claude_compatible(tmp_path):
-    """--hook --target cursor 写 ~/.claude/settings.json（Claude Code 兼容通道）。
+def test_bootstrap_hook_target_cursor_writes_native_hooks_json(tmp_path):
+    """--hook --target cursor 写 ~/.cursor/hooks.json（Cursor 原生格式，非 Claude Code）。
 
-    Cursor 走官方第三方导入通道（.claude/settings.json），把 Claude 的 Bash 映射为
-    Shell，故 matcher 必须双写覆盖；格式为 hooks.PreToolUse（PascalCase + 嵌套 hooks）。
+    Cursor 是 {"version":1,"hooks":{"preToolUse":[...],"beforeShellExecution":[...]}}，
+    事件名 camelCase、文件编辑工具名 StrReplace、shell 命令走 beforeShellExecution；
+    适配入口 cursor_hook.py，不设 failClosed（fail-open）。
     """
     soul = tmp_path / "SOUL.md"
     skills = tmp_path / "skills"
-    cs = tmp_path / "claude" / "settings.json"
+    hf = tmp_path / "cursor" / "hooks.json"
     p = _run_bootstrap(
         soul, skills,
-        "--hook", "--target", "cursor", "--cursor-settings", str(cs), "--no-selfcheck",
+        "--hook", "--target", "cursor", "--cursor-settings", str(hf), "--no-selfcheck",
     )
     assert p.returncode == 0, p.stdout + p.stderr
-    data = json.loads(cs.read_text(encoding="utf-8"))
-    entries = data["hooks"]["PreToolUse"]
-    assert len(entries) == 1
-    entry = entries[0]
-    assert "Shell" in entry["matcher"] and "Write" in entry["matcher"]
-    hook = entry["hooks"][0]
-    assert hook["type"] == "command"
-    assert "hook_entry.py" in hook["command"]
-    assert "--store" in hook["command"]
+    data = json.loads(hf.read_text(encoding="utf-8"))
+    assert data["version"] == 1
+    hooks = data["hooks"]
+    assert set(hooks) >= {"preToolUse", "beforeShellExecution"}
+    # preToolUse：matcher 覆盖文件写入工具（含 StrReplace）
+    pre = hooks["preToolUse"]
+    assert len(pre) == 1
+    assert "StrReplace" in pre[0]["matcher"] and "Write" in pre[0]["matcher"]
+    assert "cursor_hook.py" in pre[0]["command"]
+    assert "--event preToolUse" in pre[0]["command"]
+    assert "failClosed" not in pre[0]  # 不设 failClosed，fail-open
+    # beforeShellExecution：shell 命令
+    shell = hooks["beforeShellExecution"]
+    assert len(shell) == 1
+    assert "cursor_hook.py" in shell[0]["command"]
+    assert "--event beforeShellExecution" in shell[0]["command"]
+    assert "failClosed" not in shell[0]
 
     # 幂等：再跑一次应识别已挂、不重复追加
     p2 = _run_bootstrap(
         soul, skills,
-        "--hook", "--target", "cursor", "--cursor-settings", str(cs), "--no-selfcheck",
+        "--hook", "--target", "cursor", "--cursor-settings", str(hf), "--no-selfcheck",
     )
     assert p2.returncode == 0, p2.stdout + p2.stderr
-    data2 = json.loads(cs.read_text(encoding="utf-8"))
-    assert len(data2["hooks"]["PreToolUse"]) == 1  # 未重复追加
+    data2 = json.loads(hf.read_text(encoding="utf-8"))
+    assert len(data2["hooks"]["preToolUse"]) == 1
+    assert len(data2["hooks"]["beforeShellExecution"]) == 1
 
 
 def test_bootstrap_hook_target_all_covers_both_hosts(tmp_path):
-    """--hook --target all 同时挂 workbuddy 与 cursor，两个配置都不重复、都正确。"""
+    """--hook --target all 同时挂 workbuddy 与 cursor，两套格式各自正确、互不混用。"""
     soul = tmp_path / "SOUL.md"
     skills = tmp_path / "skills"
     wb = tmp_path / "wb" / "settings.json"
-    cs = tmp_path / "claude" / "settings.json"
+    hf = tmp_path / "cursor" / "hooks.json"
     p = _run_bootstrap(
         soul, skills,
         "--hook", "--target", "all",
-        "--settings", str(wb), "--cursor-settings", str(cs), "--no-selfcheck",
+        "--settings", str(wb), "--cursor-settings", str(hf), "--no-selfcheck",
     )
     assert p.returncode == 0, p.stdout + p.stderr
     wb_data = json.loads(wb.read_text(encoding="utf-8"))
-    cs_data = json.loads(cs.read_text(encoding="utf-8"))
+    cs_data = json.loads(hf.read_text(encoding="utf-8"))
+    # workbuddy：Claude Code 格式 hooks.PreToolUse（PascalCase），matcher Write|Edit|Bash
     assert len(wb_data["hooks"]["PreToolUse"]) == 1
-    assert len(cs_data["hooks"]["PreToolUse"]) == 1
-    # workbuddy matcher 不含 Shell，cursor matcher 含 Shell
-    assert "Shell" not in wb_data["hooks"]["PreToolUse"][0]["matcher"]
-    assert "Shell" in cs_data["hooks"]["PreToolUse"][0]["matcher"]
+    assert wb_data["hooks"]["PreToolUse"][0]["matcher"] == "Write|Edit|Bash"
+    assert "hook_entry.py" in wb_data["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    # cursor：原生 hooks.json（version:1 + camelCase 事件），matcher 含 StrReplace
+    assert cs_data["version"] == 1
+    assert set(cs_data["hooks"]) >= {"preToolUse", "beforeShellExecution"}
+    assert "StrReplace" in cs_data["hooks"]["preToolUse"][0]["matcher"]
+    assert "cursor_hook.py" in cs_data["hooks"]["preToolUse"][0]["command"]

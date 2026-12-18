@@ -220,11 +220,12 @@ python -m pytest -q           # 230 passed（8 冒烟 + 74 v2 + 1 CLI + 4 读取
   合法代码（如 subprocess 跑测试/CI）一并误拦；片段先尝试直接解析 / 包进函数体解析（不误杀缩进的局部编辑），
   仍无法解析且命中高危正则（`os.system`、`os.popen`、`eval/exec/__import__` 等）才拦截。
 - **Bash / Shell / run_terminal_cmd**：仅提取内联 `python -c "..."` 与 `python - <<EOF ... EOF` 代码做 AST 扫描
-  （Shell 是 Cursor 走 Claude Code 兼容通道时对 Claude 的 Bash 的映射名）。
+  （Shell 是 Cursor 原生 `beforeShellExecution` 事件经 `cursor_hook.py` 归一化后的工具名）。
 - **未覆盖**：shell 重定向写 `.py`（`echo ... > a.py`）、非 `.py` 文件（`.sh` / `.ipynb`）、`pip` / `npm` 等命令，
   以及不经过宿主的执行路径。已按 **Claude Code PreToolUse** 的 stdin JSON / exit-code 契约实现并测试；
-  **WorkBuddy 与 Cursor 都兼容该协议**——Cursor 走 `~/.claude/settings.json` 官方第三方导入通道（默认开启即生效），
-  同一套 `hook_entry.py` 零改动复用，无需薄适配层。
+  **WorkBuddy 走该协议**（`~/.workbuddy/settings.json`）；**Cursor 走原生 `~/.cursor/hooks.json`**
+  （`{"version":1,...}`，事件 camelCase，文件工具名 Write/StrReplace，shell 走 beforeShellExecution），
+  由 `cursor_hook.py` 薄适配层归一化成同一 payload，核验逻辑零改动复用。
 - **`check_budget` 不在 Hook 内调用**：Hook 每次调用是无状态的（没有可靠的 attempt 历史），只做 `verify_code`；
   重复打转 / 预算熔断仍由 MCP 侧 `check_budget` 负责（后续可加 session 级状态文件再做联动）。
 
