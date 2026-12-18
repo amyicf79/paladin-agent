@@ -15,7 +15,7 @@
 | 工具 | 何时调 | 必填入参 | 关键出参 |
 |---|---|---|---|
 | `recall_experience` | 遇错 / 复杂任务开局 | `query`, `env{os_name, python_version}` | `matched`, `exact_env_match`, `capsules[]`, `recommendation` |
-| `check_budget` | 重试前 / 调贵模型前 | `task_id`, `action_type`, `attempt_count`（可选 `task_signature`, `risk_level`） | `decision`, `reason`, `entropy_score`, `suggested_model_tier`, `max_retries_left`, `store_health`, `metacognition`（传 `task_signature` 时） |
+| `check_budget` | 重试前 / 调贵模型前 | `task_id`, `action_type`, `attempt_count`（可选 `task_signature`, `risk_level`, `estimated_tokens`, `actual_tokens`, `remaining_budget_tokens`） | `decision`, `reason`, `entropy_score`, `suggested_model_tier`, `max_retries_left`, `budget_left_tokens`, `budget_source`, `accounting{}`, `store_health`, `metacognition`（传 `task_signature` 时） |
 | `verify_code` | 执行生成代码前 | `code` 或 `file_path` | `passed`, `sandbox_policy_passed`, `violations[]`（含 `undefined_reference` 存在性核验）, `evidence{}` |
 | `record_experience` | 解决新问题且验证通过后 | `trigger_pattern`, `solution_summary`, `solution_steps`, `env`, `source_agent` | `capsule_id`, `status`, `initial_reputation`, `env_fingerprint` |
 | `report_outcome` | 采纳胶囊后（无论成败） | `capsule_id`, `outcome`, `agent` | `previous_status`, `new_status`, `new_reputation_score`, `action_taken` |
@@ -60,7 +60,13 @@
 
 > 诚实标注：`MetacognitionGate.assess()` 与 `EntropyBudget.compute_entropy()` 都不是在线按次门控——
 > 前者是单点任务评估，后者是批量库指标；`check_budget` 把它们作为信号源叠加在确定性规则上，
-> 并已改为独立检索引擎实例（不共用全局单例，避免多经验库串索引）。`check_budget` 自身仍不产生真实 token 扣费记录。
+> 并已改为独立检索引擎实例（不共用全局单例，避免多经验库串索引）。
+>
+> **真实扣费账本**（`paladin/experience/budget_ledger.py`）：`check_budget` 按 `task_id` 跨调用累计
+> `estimated_tokens` / `actual_tokens`，落盘到胶囊库目录之外（`<store>.parent/.paladin-budget-ledger.json`，
+> 避免改动库目录 mtime 误伤信号缓存），进程重启后从磁盘续读。调用方不传 `remaining_budget_tokens` 时，
+> 从账本推算当前剩余（`budget_source=ledger`），累计耗尽仍会 `halt`；`accounting{}` 返回累计估/实消耗、
+> 剩余预算与 `persisted`。写盘失败 fail-open，绝不阻断门禁决策。
 
 ---
 
