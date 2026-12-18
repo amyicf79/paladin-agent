@@ -136,12 +136,26 @@ def test_nearest_neighbour_suggestions_stay_clean(skill_script, tools):
         assert all("did you mean" not in v for v in rv["violations"]), rv["violations"]
 
 
+# 退出码集中成一张表，参数表从这里取值；避免裸字面量 1 在用例 ID 中被误读为 -1
+CLI_EXIT = {"pass": 0, "violation": 1, "usage_error": 2}
+
+
 @pytest.mark.parametrize(
     "source,root,expected",
     [
-        (REAL_API, REPO_ROOT, 0),
-        ("from paladin.entropy_budget import EntropyBudget\n", REPO_ROOT, 1),
-        ("", REPO_ROOT.parent / "no-such-root", 2),
+        pytest.param(REAL_API, REPO_ROOT, CLI_EXIT["pass"], id="valid-code"),
+        pytest.param(
+            "from paladin.entropy_budget import EntropyBudget\n",
+            REPO_ROOT,
+            CLI_EXIT["violation"],
+            id="hallucination",
+        ),
+        pytest.param(
+            "",
+            REPO_ROOT.parent / "no-such-root",
+            CLI_EXIT["usage_error"],
+            id="bad-root",
+        ),
     ],
 )
 def test_skill_cli_exit_codes(skill_script, monkeypatch, source, root, expected):
