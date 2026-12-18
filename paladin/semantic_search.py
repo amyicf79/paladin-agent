@@ -36,8 +36,10 @@ def _build_search_text(data: dict) -> str:
         data.get('tool_name', ''),
         data.get('error_type', ''),
         data.get('error_message', ''),
+        data.get('error_signature', ''),
         data.get('problem_signature', ''),
         data.get('action', ''),
+        data.get('solution_steps', ''),
         data.get('tool', ''),
         # 加入代码内容以丰富n-gram特征
         data.get('original_code', '')[:500],
@@ -94,32 +96,45 @@ class SemanticSearch:
         self._doc_meta: List[dict] = []
         self._doc_count: int = 0
 
-    def build_index(self, store_path: str) -> int:
-        """从经验库目录构建检索索引，返回索引条目数"""
+    def build_index(
+        self,
+        store_path: str,
+        *,
+        include_quarantine: bool = False,
+        include_poisoned: bool = False,
+        include_deprecated: bool = False,
+    ) -> int:
+        """从经验库目录构建检索索引，返回索引条目数
+
+        v1 记录原样索引；v2 胶囊经统一读取投影，默认只纳入 ACTIVE，
+        quarantine / poisoned / deprecated 通过同名开关显式放行。
+        """
         base = os.path.dirname(os.path.abspath(__file__))
         store_dir = store_path if os.path.isabs(store_path) else os.path.join(base, store_path)
 
         if not os.path.isdir(store_dir):
             return 0
 
+        from paladin.experience.store import iter_projected_records
+
         # 加载所有经验条目（去重）
         docs: List[Tuple[str, dict]] = []
         seen_hashes: set = set()
 
-        for fname in sorted(os.listdir(store_dir)):
-            if not fname.endswith('.json') or fname == 'index.json':
-                continue
-            fp = os.path.join(store_dir, fname)
-            try:
-                with open(fp, 'r', encoding='utf-8') as f:
-                    data = json.load(f)
+        for fname, data in iter_projected_records(
+            store_dir,
+            include_quarantine=include_quarantine,
+            include_poisoned=include_poisoned,
+            include_deprecated=include_deprecated,
+        ):
+            if data.get('capsule_id'):
+                dedup_key = f"capsule:{data['capsule_id']}"
+            else:
                 dedup_key = f"{data.get('tool_name','')}:{data.get('error_message','')[:50]}"
-                if dedup_key in seen_hashes:
-                    continue
-                seen_hashes.add(dedup_key)
-                docs.append((fname, data))
-            except (json.JSONDecodeError, IOError):
+            if dedup_key in seen_hashes:
                 continue
+            seen_hashes.add(dedup_key)
+            docs.append((fname, data))
 
         if not docs:
             return 0

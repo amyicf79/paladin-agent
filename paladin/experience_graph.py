@@ -69,8 +69,15 @@ class ExperienceGraph:
         # 语义检索引擎（复用）
         self._ss = SemanticSearch()
     
-    def build(self, store_path: str) -> int:
-        """从经验库构建小世界网络，返回节点数"""
+    def build(
+        self,
+        store_path: str,
+        *,
+        include_quarantine: bool = False,
+        include_poisoned: bool = False,
+        include_deprecated: bool = False,
+    ) -> int:
+        """从经验库构建小世界网络，返回节点数（过滤开关透传给语义索引）"""
         base = os.path.dirname(os.path.abspath(__file__))
         store_dir = store_path if os.path.isabs(store_path) else os.path.join(base, store_path)
         
@@ -78,7 +85,12 @@ class ExperienceGraph:
             return 0
         
         # 1. 先用语义引擎构建索引（获取相似度矩阵）
-        self._ss.build_index(store_dir)
+        self._ss.build_index(
+            store_dir,
+            include_quarantine=include_quarantine,
+            include_poisoned=include_poisoned,
+            include_deprecated=include_deprecated,
+        )
         if self._ss._doc_count == 0:
             return 0
         

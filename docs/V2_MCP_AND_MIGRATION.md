@@ -4,7 +4,7 @@
 > `paladin/experience/capsule.py`、`store.py`、`migration.py`、`mcp_tools.py`，
 > 以及 `paladin/integrations/paladin_mcp_server.py`（stdio JSON-RPC 2.0 门禁 server，替换旧 v0.1）；
 > 离线迁移命令并入 `paladin migrate-experience <store_dir> [--apply]`。
-> 测试：`paladin-agent-repo/migration-kit/tests/` 共 **83 passed**（Python 3.12 / pytest，零第三方依赖）。
+> 测试：`paladin-agent-repo/migration-kit/tests/` 共 **87 passed**（Python 3.12 / pytest，零第三方依赖）。
 
 ---
 
@@ -109,5 +109,43 @@ paladin migrate-experience <store_dir> --apply
 
 ```bash
 cd paladin-agent-repo/migration-kit
-python -m pytest -q           # 83 passed（8 冒烟 + 74 v2 + 1 CLI）
+python -m pytest -q           # 87 passed（8 冒烟 + 74 v2 + 1 CLI + 4 读取投影）
 ```
+
+## 五、读取侧 v2 投影（与旧 `experience_store` 共存）
+
+`semantic_search.py` 与 `experience_graph.py` 都是直接扫描经验库目录的 `*.json`，
+不经过 `ExperienceStore`；而 `ExperienceStore.find_similar()` / `topo_find_similar()`
+拿到语义命中文件名后还会二次打开原始 JSON。因此投影层统一放在
+`paladin/experience/store.py`，供三个调用方共用，**不修改存量文件**：
+
+| 函数 | 作用 |
+|---|---|
+| `project_capsule_for_search(capsule)` | 把 v2 胶囊映射为 v1 读取方期望的字段 |
+| `project_record_for_search(raw, ...)` | 单条记录：v1 原样返回；v2 先按状态过滤再投影 |
+| `iter_projected_records(store_dir, ...)` | 遍历目录（支持单 dict / list 文件），产出 `(filename, projected)` |
+| `read_projected_record(store_dir, filename, ...)` | 按命中文件名再读一次并投影，供 `ExperienceStore` 封装层使用 |
+
+### 字段映射
+
+| v2 胶囊字段 | v1 读取方字段 |
+|---|---|
+| `trigger_pattern` | `problem_signature` |
+| `error_signature` | `error_message` / `error_signature`（同时参与 `_build_search_text`） |
+| `solution_summary` | `action` |
+| `solution_steps` | `solution_steps`（拼成文本参与索引） |
+| `patch_or_snippet` | `repaired_code` |
+| `evidence.passed` | `success` |
+| `created_at` | `timestamp` |
+| `extra.tool_name` / `extra.v1_tool_name` | `tool_name` |
+| `capsule_id` / `status` / `reputation.score` | `capsule_id` / `capsule_status` / `reputation_score` |
+
+### 过滤开关（默认安全）
+
+- **v1 记录**：无状态字段，原样进入索引，保持既有检索行为不退化。
+- **v2 胶囊**：默认只纳入 `ACTIVE`；`include_quarantine=False`、`include_poisoned=False`、
+  `include_deprecated=False` 三个开关分别放行 `QUARANTINE` / `POISONED` / `DEPRECATED`。
+- 开关在 `SemanticSearch.build_index(..., **flags)` 与 `ExperienceGraph.build(..., **flags)` 上暴露；
+  `poisoned` 毒经验默认不会进入检索或推荐结果。
+- `paladin/experience_store.py` 的 `find_similar` / `topo_find_similar` 已改用
+  `read_projected_record`，命中 v2 记录时不会再读出空字段。

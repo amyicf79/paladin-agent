@@ -90,6 +90,8 @@ class ExperienceStore:
     def find_similar(self, error_type: str, error_message: str,
                      tool_name: Optional[str] = None) -> List[Experience]:
         """查找相似经验 — v1.2 使用语义检索替代关键词重叠"""
+        from paladin.experience.store import read_projected_record
+
         results = []
         
         # 构建查询：结合error_type和error_message
@@ -104,11 +106,9 @@ class ExperienceStore:
         
         for hit in hits:
             filename = hit['filename']
-            filepath = self.path / filename
-            if not filepath.exists():
+            data = read_projected_record(self.path, filename)
+            if data is None:
                 continue
-            with open(filepath, 'r', encoding='utf-8') as f:
-                data = json.load(f)
             results.append(Experience(
                 problem_signature=data.get("problem_signature", ""),
                 tool_name=data.get("tool_name", ""),
@@ -132,6 +132,8 @@ class ExperienceStore:
         """
         query = f"{error_type} {error_message}"
 
+        from paladin.experience.store import read_projected_record
+
         graph = get_graph()
         if not graph._built:
             graph.build(str(self.path))
@@ -143,11 +145,9 @@ class ExperienceStore:
             if tool_name and tool_name not in hit.get('tool_name', ''):
                 continue
             filename = hit['filename']
-            filepath = self.path / filename
-            if not filepath.exists():
+            data = read_projected_record(self.path, filename)
+            if data is None:
                 continue
-            with open(filepath, 'r', encoding='utf-8') as f:
-                data = json.load(f)
             exp = Experience(
                 problem_signature=data.get("problem_signature", ""),
                 tool_name=data.get("tool_name", ""),
