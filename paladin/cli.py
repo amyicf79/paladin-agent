@@ -56,7 +56,7 @@ def init_project(name: str):
     return True
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description="Paladin — AI-Native 脚手架")
     sub = parser.add_subparsers(dest="command")
     init_cmd = sub.add_parser("init", help="初始化新项目")
@@ -75,10 +75,35 @@ def main():
                           help="指定 paladin.toml 配置文件路径（默认: 项目根目录）")
     demo_cmd.add_argument("--auto", action="store_true",
                           help="自动播放模式，跳过 Enter 等待")
+    mig_cmd = sub.add_parser(
+        "migrate-experience",
+        help="离线迁移 v1 经验记录到 Schema v2（默认 dry-run，不改盘）",
+    )
+    mig_cmd.add_argument("store_dir", help="经验库目录")
+    mig_cmd.add_argument("--apply", action="store_true", help="真正写盘（先写 .v1.bak 备份再原地升级）")
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.command == "init":
         init_project(args.name)
+    elif args.command == "migrate-experience":
+        from paladin.experience.migration import migrate_record_files
+
+        target = Path(args.store_dir)
+        if not target.is_dir():
+            print(f"experience store directory not found: {target}")
+            return 2
+        v1, v2, written = migrate_record_files(target, apply=args.apply)
+        mode = "APPLY" if args.apply else "DRY-RUN"
+        print(f"[{mode}] dir={target}")
+        print(f"  v1 records to migrate : {v1}")
+        print(f"  v2 records untouched  : {v2}")
+        if args.apply:
+            print(f"  files rewritten       : {len(written)} -> {', '.join(written) if written else '(none)'}")
+            if written:
+                print("  backups               : *.json.v1.bak (same dir)")
+        else:
+            print("  nothing written. re-run with --apply to migrate.")
+        return 0
     elif args.command == "demo":
         from paladin.config import load_config
         from paladin.app import Paladin

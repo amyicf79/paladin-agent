@@ -58,10 +58,32 @@ app = create_app()
 ### CLI & Benchmark / 命令行与基准测试
 
 ```bash
-paladin --help                  # 查看可用命令
-paladin validate <tool_path>    # 沙箱校验合成的工具
-python3 benchmarks/simulation_benchmark.py # 运行仿真/基准测试，检查核心模块状态
+paladin --help                                   # 查看可用命令
+paladin init my_project                          # 创建脚手架项目
+paladin migrate-experience <store_dir>           # 预览 v1 → Schema v2 经验迁移（默认 dry-run）
+paladin migrate-experience <store_dir> --apply   # 备份 .v1.bak 后原地升级
+python3 benchmarks/simulation_benchmark.py       # 运行仿真/基准测试，检查核心模块状态
 ```
+
+### MCP Gate v2 / 门禁
+
+`paladin/integrations/paladin_mcp_server.py` 是零依赖 stdio MCP server（JSON-RPC 2.0），
+暴露 5 个门禁工具：`recall_experience`、`check_budget`、`verify_code`、`record_experience`、`report_outcome`。
+经验胶囊默认存放在 `~/.paladin/capsules`（可用 `--store` 或 `PALADIN_CAPSULE_DIR` 覆盖）。
+
+```json
+{
+  "mcpServers": {
+    "paladin-gate": {
+      "command": "python",
+      "args": ["-m", "paladin.integrations.paladin_mcp_server", "--store", "~/.paladin/capsules"]
+    }
+  }
+}
+```
+
+> 当前为 advisory 门禁：工具需要模型主动调用；`verify_code` 是 AST 静态安检而非隔离沙箱，
+> `check_budget` 为 v2-lite 启发式。强制拦截（代理 / hook）与真实预算门控在后续阶段接入。
 
 ## 🧩 Architecture / 架构
 

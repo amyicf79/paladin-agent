@@ -1,0 +1,113 @@
+# Paladin v2 — MCP Tools 契约与 v1→v2 迁移方案（核对版）
+
+> 已落位到仓库 `amyicf79/paladin-agent`：
+> `paladin/experience/capsule.py`、`store.py`、`migration.py`、`mcp_tools.py`，
+> 以及 `paladin/integrations/paladin_mcp_server.py`（stdio JSON-RPC 2.0 门禁 server，替换旧 v0.1）；
+> 离线迁移命令并入 `paladin migrate-experience <store_dir> [--apply]`。
+> 测试：`paladin-agent-repo/migration-kit/tests/` 共 **83 passed**（Python 3.12 / pytest，零第三方依赖）。
+
+---
+
+## 一、5 个核心 MCP Tools
+
+闭环：`recall_experience → check_budget → verify_code → record_experience → report_outcome`
+
+| 工具 | 何时调 | 必填入参 | 关键出参 |
+|---|---|---|---|
+| `recall_experience` | 遇错 / 复杂任务开局 | `query`, `env{os_name, python_version}` | `matched`, `exact_env_match`, `capsules[]`, `recommendation` |
+| `check_budget` | 重试前 / 调贵模型前 | `task_id`, `action_type`, `attempt_count` | `decision`, `reason`, `entropy_score`, `suggested_model_tier`, `max_retries_left` |
+| `verify_code` | 执行生成代码前 | `code` 或 `file_path` | `passed`, `sandbox_policy_passed`, `violations[]`, `evidence{}` |
+| `record_experience` | 解决新问题且验证通过后 | `trigger_pattern`, `solution_summary`, `solution_steps`, `env`, `source_agent` | `capsule_id`, `status`, `initial_reputation`, `env_fingerprint` |
+| `report_outcome` | 采纳胶囊后（无论成败） | `capsule_id`, `outcome`, `agent` | `previous_status`, `new_status`, `new_reputation_score`, `action_taken` |
+
+### 相对草案的 5 处修正
+
+1. **`report_outcome` 增加必填 `agent`**（草案漏了）。状态机晋升条件是「**跨 Agent** 独立复现」，没有 agent 就永远停在 QUARANTINE。
+2. **`record_experience` 强制清零 `evidence.reproduction_count/reproduced_by`**。写入方不能自带"我复现过了"；复现证据只能由另一 Agent 的 `report_outcome` 产生。
+3. **`check_budget` 按 `task_id` 累积历史签名**（原草案缺状态载体）。`repeats` 语义：本次之前已连续出现同签名的次数——1 次 → `recall_first`，≥2 次 → `halt`。换签名则清零。
+4. **`verify_code` 的 `check_command` 需要 `policy.allow_subprocess=true`**，否则直接记为 violation；命令用 `shlex` 拆分（Windows 用 `posix=False` 保反斜杠）。安全红线不靠默认放行。
+5. **`recall_experience` 的 `recommendation` 阈值**：精确环境匹配且 top1 score ≥ 0.5 → `use_capsule`；环境降级或分数偏低 → `verify_before_use`；无命中 → `no_match`。poisoned / deprecated 永不返回，quarantine 默认不返回。
+
+### `check_budget` 决策矩阵（v2-lite 启发式）
+
+| 条件（按优先级） | decision | tier |
+|---|---|---|
+| `estimated_tokens > remaining` | `halt` | `none` |
+| 同签名连续 ≥2 次无进展 | `halt` | `none` |
+| 同签名第 2 次（attempt≥2） | `recall_first` | `none` |
+| `attempt_count > max_retries(3)` | `halt` | `none` |
+| 预估 > 剩余预算一半 / attempt≥3 | `downgrade` | `small` |
+| 其他 | `allow` | `standard`（explore → `reasoning`） |
+
+> 诚实标注：现有 `entropy_budget.py` 是批量指标（compute_entropy/dissipation），`metacognition_gate.py` 是 `assess(task_signature)` 单点评估，都不是在线按次门控。当前 `check_budget` 是 v2-lite 自包含实现，后续再替换为两者联合决策。
+
+---
+
+## 二、v1 `experience_store` → Schema v2 迁移
+
+### 2.1 对草案代码的两处数据缺陷修正
+
+| 草案写法 | 问题 | 修正 |
+|---|---|---|
+| v2 分支手工 `ExperienceCapsule(...)` 且 `evidence=None` | **丢证据**：读一条 active 的 v2 胶囊会变回 quarantine，双读单写直接降级 | `is_v2_record(raw)` → 一律 `ExperienceCapsule.from_dict(raw)`，evidence / reputation / history 完整往返（有回归测试 `test_idempotent_and_v2_roundtrip_preserves_active`） |
+| v1 映射只认 `problem/task/solution/code…` 别名 | 仓库真实 `Experience` 字段是 `problem_signature / repaired_code / error_type / error_message / success / tool_name`，全部识别不到，触发词与解法会变成空串 | 同时识别**真实字段 + 草案别名**，真实字段不落入 `legacy_fields` |
+
+### 2.2 三条硬规矩
+
+- **零破坏**：现有 `ExperienceStore.add_experience` / `find_similar` 与 8 个测试原样不动；迁移层是新文件，只做加法。
+- **双读单写**：读时 v1 记录在内存惰性转换（不主动改盘）；写时一律落 Schema v2（`<capsule_id>.json`）。
+- **不伪造证据**：v1 的 `success=True` 如实映射为 `evidence.passed=True` 但 `validator_version="paladin-v1-migration"`、`reproduction_count=0`，状态仍是 `QUARANTINE`，必须经另一 Agent 复现才晋升。
+
+### 2.3 字段映射（`migrate_record_to_v2`）
+
+| v1 字段 | v2 |
+|---|---|
+| `problem_signature` / `problem` / `task` / `description` | `trigger_pattern` |
+| `repaired_code` / `patch` / `code` / `solution` | `patch_or_snippet`（`solution`/`lesson`/`fix` 另进 `solution_summary`） |
+| `error_type` + `error_message` | `error_signature = normalize_error_signature(...)` |
+| `steps` / `actions` | `solution_steps` |
+| `success` + `error_type` | `evidence{passed=success, validator_version=paladin-v1-migration, …}` |
+| `timestamp` | `created_at` / `evidence.verified_at` |
+| `id` | `capsule_id`（自动补 `cap_` 前缀；无 id 则内容哈希确定性生成） |
+| 无 `solution` 但有 `repaired_code` | `solution_summary = "v1 修复记录 (<error_type>)"` |
+| 其余未识别字段 | `extra.legacy_fields`（原样保留） |
+| —— | `status = quarantine`，`reputation = 0.5`，`env` 缺省 `os=any, py=3.10, tags=[legacy-v1]` |
+
+### 2.4 离线批量迁移 CLI
+
+```bash
+# 默认 dry-run：只统计，不改盘
+paladin migrate-experience <store_dir>
+
+# 真正执行：逐文件先写 <name>.json.v1.bak 备份，再原地升级
+paladin migrate-experience <store_dir> --apply
+```
+
+`migrate_record_files()` 已实测：dry-run 不写盘、apply 生成 `.v1.bak` 且原内容一致、重复执行幂等（第二次 v1 计数归 0）。
+
+### 2.5 存量经验"自然淘洗"
+
+迁移后不人工逐条审：常被用到且有效的老经验在 1 次跨 Agent 复现后自动 `active`；从未再命中的随 TTL（默认 90 天）自动 `deprecated`。
+
+---
+
+## 三、模块落地位置（已落位）
+
+| v2 kit 文件 | 目标路径（仓库现状） |
+|---|---|
+| `capsule.py` | `paladin/experience/capsule.py` |
+| `migration.py` | `paladin/experience/migration.py` |
+| `store.py` | `paladin/experience/store.py`（与旧 `paladin/experience_store.py` 并存） |
+| `mcp_tools.py` | `paladin/experience/mcp_tools.py`：5 个工具 + `PaladinTools.dispatch` |
+| `mcp_server.py` | `paladin/integrations/paladin_mcp_server.py`（替换旧 v0.1 的 3 工具版）：stdio 握手 / tools/list / tools/call / ping；经验库默认 `~/.paladin/capsules`，可用 `--store` 或 `PALADIN_CAPSULE_DIR` 覆盖 |
+| `migrate_cli.py` | 合并进 `paladin/cli.py` 的 `paladin migrate-experience` 子命令（默认 dry-run） |
+
+> 遗留：旧 `paladin/experience_store.py` 的 `ExperienceStore.add_experience` 仍写 v1 文件，
+> `semantic_search` / `experience_graph` 也按 v1 字段读取；切换写入到 Schema v2 需要同步适配这两个读取方，留到阶段 1 收尾。
+
+## 四、本地验证
+
+```bash
+cd paladin-agent-repo/migration-kit
+python -m pytest -q           # 83 passed（8 冒烟 + 74 v2 + 1 CLI）
+```
