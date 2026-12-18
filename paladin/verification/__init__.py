@@ -11,6 +11,7 @@ from .claim import ClaimStatus, ClaimResult, verify_claim
 from . import trace_log
 from . import evidence_card
 from .retrieval import RetrievedSource, research_claim
+from .local_sources import LocalFileSource
 
 # 导入 adapters 触发内置适配器注册（副作用即契约，见 docs/VERIFY_CLAIM_CONTRACT.md）
 from . import adapters as _adapters  # noqa: F401
@@ -23,4 +24,5 @@ __all__ = [
     "evidence_card",
     "RetrievedSource",
     "research_claim",
+    "LocalFileSource",
 ]

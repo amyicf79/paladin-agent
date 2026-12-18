@@ -117,6 +117,18 @@ paladin verify-fact --text "公司成立于 1999 年" --source "该公司成立�
   --source-ref "report-42" --as-of 2026-12-18
 ```
 
+### 用本地文件取来源（零依赖，无需票据）
+
+本地目录就有可信文档时，直接用内置 `LocalFileSource` 或 CLI `--local-dir`，不用任何票据/网络：
+
+```bash
+paladin verify-research --text "公司成立于 1999 年" --local-dir ./docs --json
+```
+
+- 只扫文本文件（.md/.txt/.rst/.markdown/.org/.text），跳过 .git / __pycache__ 等噪声目录。
+- 按空行切段、数字/日期原子加权排序，返回含可核对原子的相关段落；三态判定与 `source_grounded` 一致。
+- 读文件失败 / 无命中 → 留白（unverified），绝不伪造来源。CI 可直接跑（无网络依赖）。
+
 ### 用腾讯文档取来源（先授权，先查 schema）
 
 需要事实来源时，走 `scripts/tdoc_sources.py`（腾讯文档个人版，票据由宿主注入）：
