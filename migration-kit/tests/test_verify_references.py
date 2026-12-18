@@ -57,6 +57,37 @@ def test_from_package_import_submodule_is_allowed(tools):
     assert v["passed"] is True
 
 
+def test_missing_module_and_symbol_get_did_you_mean_suggestions(project):
+    tools = PaladinTools(CapsuleStore(project / "capsules"), cwd=str(project))
+
+    mod = tools.verify_code({"code": "from pkg.modd import Real\n"})
+    assert mod["passed"] is False
+    assert any("did you mean" in x and "pkg.mod" in x for x in mod["violations"])
+
+    sym = tools.verify_code({"code": "from pkg.mod import Rea\n"})
+    assert sym["passed"] is False
+    assert any("did you mean" in x and "'Real'" in x for x in sym["violations"])
+
+
+def test_real_repo_suggestions_point_to_actual_api(tmp_path):
+    """真实幻觉样本应给出指向真实 API 的最近邻建议。"""
+    tools = PaladinTools(CapsuleStore(tmp_path / "caps"), cwd=str(REPO_ROOT))
+
+    bad_mod = tools.verify_code({"code": "from paladin.entropy_budget import EntropyBudget\n"})
+    assert bad_mod["passed"] is False
+    assert any(
+        "did you mean" in x and "paladin.gating.entropy_budget" in x
+        for x in bad_mod["violations"]
+    ), bad_mod["violations"]
+
+    bad_sym = tools.verify_code({"code": "from paladin.experience.capsule import Experience\n"})
+    assert bad_sym["passed"] is False
+    assert any(
+        "did you mean" in x and "ExperienceCapsule" in x
+        for x in bad_sym["violations"]
+    ), bad_sym["violations"]
+
+
 def test_stdlib_imports_are_not_false_positives(tmp_path):
     tools = PaladinTools(CapsuleStore(tmp_path / "capsules"), cwd=str(tmp_path))
     code = (

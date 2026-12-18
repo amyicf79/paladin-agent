@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import ast
+import difflib
 import hashlib
 import importlib.util
 import json
@@ -324,6 +325,72 @@ def _reference_roots(
     return _dedupe_existing_dirs(candidates)
 
 
+_SKIP_WALK_DIRS = {
+    ".git", ".hg", ".svn", ".venv", "venv", "env", "node_modules", "__pycache__",
+    ".pytest_cache", ".mypy_cache", ".ruff_cache", "build", "dist", ".tox", ".idea", ".vscode",
+}
+
+
+def _suggestion_project_roots(
+    policy: Dict[str, Any], cwd: Path, file_path: Optional[Path]
+) -> List[Path]:
+    """仅项目根（不含 sys.path），用于「did you mean」候选，避免扫描标准库。"""
+    candidates: List[Path] = [cwd, cwd / "src"]
+    if file_path is not None:
+        candidates.append(file_path.parent)
+    for raw in policy.get("reference_roots") or []:
+        p = Path(str(raw))
+        candidates.append(p if p.is_absolute() else cwd / p)
+    return _dedupe_existing_dirs(candidates)
+
+
+def _iter_repo_modules(roots: List[Path], limit: int = 1500):
+    seen = set()
+    for root in roots:
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [
+                d for d in dirnames if d not in _SKIP_WALK_DIRS and not d.startswith(".")
+            ]
+            for fname in filenames:
+                if not fname.endswith((".py", ".pyw")):
+                    continue
+                rel = Path(dirpath, fname).relative_to(root)
+                parts = list(rel.with_suffix("").parts)
+                if parts and parts[-1] == "__init__":
+                    parts = parts[:-1]
+                if not parts:
+                    continue
+                name = ".".join(parts)
+                if name not in seen:
+                    seen.add(name)
+                    yield name
+                    if len(seen) >= limit:
+                        return
+
+
+def _close_matches(
+    target: str, candidates: List[str], *, n: int = 2, cutoff: float = 0.62, gap: float = 0.08
+) -> List[str]:
+    """按 SequenceMatcher.ratio 取最近邻，并过滤掉比最佳候选低太多的噪声候选。"""
+    scored = []
+    for cand in candidates:
+        r = difflib.SequenceMatcher(None, target, cand).ratio()
+        if r >= cutoff:
+            scored.append((r, cand))
+    if not scored:
+        return []
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    best = scored[0][0]
+    return [cand for r, cand in scored[:n] if r >= best - gap]
+
+
+def _suggest_suffix(target: str, candidates: List[str]) -> str:
+    matches = _close_matches(target, candidates)
+    if not matches:
+        return ""
+    return " (did you mean: " + ", ".join(repr(m) for m in matches) + "?)"
+
+
 def _locate_module(module: str, roots: List[Path]) -> Optional[Path]:
     """按文件系统静态定位模块（不执行任何代码），返回 .py 文件或包目录。"""
     if not module:
@@ -468,11 +535,24 @@ def _check_references(
     roots = _reference_roots(policy, cwd, file_path)
     violations: List[str] = []
     export_cache: Dict[str, Optional[set]] = {}
+    suggestion_roots = _suggestion_project_roots(policy, cwd, file_path)
+    module_pool: Optional[List[str]] = None
 
     def _exported(module: str) -> Optional[set]:
         if module not in export_cache:
             export_cache[module] = _module_exported_names(module, roots)
         return export_cache[module]
+
+    def _module_suggest(module: str) -> str:
+        nonlocal module_pool
+        if module_pool is None:
+            module_pool = list(_iter_repo_modules(suggestion_roots))
+        return _suggest_suffix(module, module_pool)
+
+    def _symbol_suggest(symbol: str, exported: set) -> str:
+        return _suggest_suffix(
+            symbol, sorted(n for n in exported if not n.startswith("__"))
+        )
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -481,6 +561,7 @@ def _check_references(
                     violations.append(
                         f"undefined_reference: module '{alias.name}' not found "
                         f"(imported as {alias.asname or alias.name})"
+                        + _module_suggest(alias.name)
                     )
         elif isinstance(node, ast.ImportFrom):
             module = _resolve_from_module(node, cwd, file_path)
@@ -490,6 +571,7 @@ def _check_references(
                 violations.append(
                     f"undefined_reference: module '{module}' not found "
                     f"(from {'.' * node.level}{node.module or ''} import ...)"
+                    + _module_suggest(module)
                 )
                 continue
             if module == "__future__":
@@ -507,6 +589,7 @@ def _check_references(
                     continue
                 violations.append(
                     f"undefined_reference: module '{module}' has no symbol '{alias.name}'"
+                    + _symbol_suggest(alias.name, exported)
                 )
     return violations
 

@@ -4,7 +4,7 @@
 > `paladin/experience/capsule.py`、`store.py`、`migration.py`、`mcp_tools.py`，
 > 以及 `paladin/integrations/paladin_mcp_server.py`（stdio JSON-RPC 2.0 门禁 server，替换旧 v0.1）；
 > 离线迁移命令并入 `paladin migrate-experience <store_dir> [--apply]`。
-> 测试：`paladin-agent-repo/migration-kit/tests/` 共 **136 passed**（Python 3.12 / pytest，零第三方依赖）。
+> 测试：`paladin-agent-repo/migration-kit/tests/` 共 **138 passed**（Python 3.12 / pytest，零第三方依赖）。
 
 ---
 
@@ -133,7 +133,7 @@ paladin seed-examples --store ~/.paladin/capsules   # 写入 4 条防幻觉种�
 
 ```bash
 cd paladin-agent-repo/migration-kit
-python -m pytest -q           # 136 passed（8 冒烟 + 74 v2 + 1 CLI + 4 读取投影 + 4 写入 v2 + 15 check_budget 信号 + 15 PreToolUse Hook + 15 存在性核验/种子胶囊）
+python -m pytest -q           # 138 passed（8 冒烟 + 74 v2 + 1 CLI + 4 读取投影 + 4 写入 v2 + 15 check_budget 信号 + 15 PreToolUse Hook + 17 存在性核验/种子胶囊/最近邻建议）
 ```
 
 ## 五、读取侧 v2 投影（与旧 `experience_store` 共存）
@@ -242,6 +242,15 @@ Bash 内联 `python -c` 与 heredoc、普通 Bash 不建 store、Fail-Open 与 `
 
 **种子胶囊**：`paladin seed-examples --store <dir>` 把本轮真实踩过的 4 个幻觉（entropy_budget 路径、metacognition_gate 签名、Experience.action 字段、paladin validate 命令）写成 Schema v2 胶囊，
 幂等写入；每条带有效 evidence，并由独立 `paladin-repo-verifier` 记一次 success 晋升 ACTIVE（`extra.seed=true` 明示种子身份，不冒充线上真实复现）。
+
+**最近邻建议**：`module ... not found` / `has no symbol ...` 报错末尾会附 `(did you mean: '...'?)`。
+模块建议只扫描项目根（cwd、cwd/src、文件目录、`reference_roots`）下的 `.py` 模块点路径，**不扫 sys.path**；
+符号建议从目标模块静态顶层符号里取；按 `difflib.SequenceMatcher.ratio` ≥ 0.62 且与最佳候选差 ≤ 0.08 过滤噪声
+（例如 `paladin.entropy_budget` → `paladin.gating.entropy_budget`，`Experience` → `ExperienceCapsule`）。
+
+**WorkBuddy 侧 Skill 分发**：`skills/paladin-anti-hallucination/`（`SKILL.md` + `scripts/verify_imports.py`，零依赖）
+把同一套规则带给 WorkBuddy：三条铁律（无证据不写存在性断言 / 落盘 `.py` 前核验 / 结论分「已验证 / 未核实」）+ 脚本（报错同样附建议）。
+复制到 `~/.workbuddy/skills/` 即被 WorkBuddy 发现。局限：脚本是 `verify_code` 规则的独立副本（手工同源），需两边同步修改。
 
 **诚实边界**：存在性核验只能发现「模块 / 顶层符号不存在」这类结构性幻觉，发现不了属性级（如 `exp.action`）和运行时语义错误；
 依赖动态 `__getattr__` / 星号导入的模块会被跳过；Hook 调用 verify_code 时使用真实 cwd 做根目录，未覆盖 shell 重定向写文件等路径。

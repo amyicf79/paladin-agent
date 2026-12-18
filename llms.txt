@@ -68,7 +68,7 @@ MCP config:
 - `paladin migrate-experience <store_dir>` — dry-run v1 -> v2 migration preview
 - `paladin migrate-experience <store_dir> --apply` — back up as .v1.bak then migrate in place
 - `paladin seed-examples --store ~/.paladin/capsules` — write 4 anti-hallucination seed capsules (idempotent, promoted via repo-verifier)
-- `cd migration-kit && python -m pytest -q` — 136 passed (Python 3.12)
+- `cd migration-kit && python -m pytest -q` — 138 passed (Python 3.12)
 
 ## Docs
 
@@ -76,3 +76,12 @@ MCP config:
 - docs/ARCHITECTURE.md — module layers and data flow
 - docs/ECOSYSTEM.md — ecosystem and integration
 - README.md — quick start and full overview
+
+## WorkBuddy anti-hallucination Skill (shipped in repo)
+- Path: `skills/paladin-anti-hallucination/` (`SKILL.md` + `scripts/verify_imports.py`, stdlib only).
+- `undefined_reference` messages now end with a nearest-neighbour hint, e.g. `(did you mean: 'paladin.gating.entropy_budget'?)` or `(did you mean: 'ExperienceCapsule'?)`.
+  Module hints scan project roots only (cwd, cwd/src, file dir, reference_roots), never sys.path;
+  symbol hints come from the target module's static top-level definitions.
+- Install: copy `skills/paladin-anti-hallucination/` to `~/.workbuddy/skills/` (user-level).
+- Run standalone: `python skills/paladin-anti-hallucination/scripts/verify_imports.py <files|-> --root . [--json]`
+  exit 0 = ok, 1 = violations/syntax error, 2 = usage error.
