@@ -4,7 +4,7 @@
 > `paladin/experience/capsule.py`、`store.py`、`migration.py`、`mcp_tools.py`，
 > 以及 `paladin/integrations/paladin_mcp_server.py`（stdio JSON-RPC 2.0 门禁 server，替换旧 v0.1）；
 > 离线迁移命令并入 `paladin migrate-experience <store_dir> [--apply]`。
-> 测试：`paladin-agent-repo/migration-kit/tests/` 共 **169 passed**（Python 3.12 / pytest，零第三方依赖）。
+> 测试：`paladin-agent-repo/migration-kit/tests/` 共 **182 passed**（Python 3.12 / pytest，零第三方依赖）。
 
 ---
 
@@ -133,7 +133,7 @@ paladin seed-examples --store ~/.paladin/capsules   # 写入 4 条防幻觉种�
 
 ```bash
 cd paladin-agent-repo/migration-kit
-python -m pytest -q           # 169 passed（8 冒烟 + 74 v2 + 1 CLI + 4 读取投影 + 4 写入 v2 + 15 check_budget 信号 + 15 PreToolUse Hook + 30 存在性核验/种子胶囊/最近邻建议/Skill 同源回归）
+python -m pytest -q           # 182 passed（8 冒烟 + 74 v2 + 1 CLI + 4 读取投影 + 4 写入 v2 + 15 check_budget 信号 + 15 PreToolUse Hook + 30 存在性核验/种子胶囊/最近邻建议/Skill 同源回归）
 ```
 
 ## 五、读取侧 v2 投影（与旧 `experience_store` 共存）
@@ -260,6 +260,14 @@ Bash 内联 `python -c` 与 heredoc、普通 Bash 不建 store、Fail-Open 与 `
 把同一套规则带给 WorkBuddy：三条铁律（无证据不写存在性断言 / 落盘 `.py` 前核验 / 结论分「已验证 / 未核实」）+ 脚本（报错同样附建议）。
 复制到 `~/.workbuddy/skills/` 即被 WorkBuddy 发现。脚本仍是 `verify_code` 规则的独立副本，但 `migration-kit/tests/test_anti_hallucination_skill_regression.py`
 用真实幻觉样本对两边做判定级 + 违规文本级对比，改动导致漂移会失败；还锁定三类静态盲区（属性级 / CLI 子命令 / 星号导入）与 `0/1/2` 退出码。
+
+**核验轨迹（执行循环内嵌监控）**：`verify_code`（MCP）与 `verify_imports.py`（零依赖脚本）每次核验都追加一条
+到 `~/.paladin/verify-trace.jsonl`（`PALADIN_VERIFY_TRACE` 覆盖路径），字段 `ts / verifier / subject /
+verdict / violations / fix_state`。三态与 `verify_claim` 对齐；`fix_state=after_fix` 由「同一 subject 上一条非通过」
+自动判定，形成 `blocked → 修正 → verified` 的可回看闭环。轨迹是旁路证据：写盘失败静默跳过，绝不改变门禁判定。
+`paladin verify-log --last 20 [--json]` 回看（汇总含 total/verified/unverified/blocked/after_fix）。
+WorkBuddy 无工具级 hook，所以「实时」不靠宿主强制，而靠 Skill 里的硬节拍——**落盘即验、验后即记、blocked 必闭环**。
+对应测试 `test_verify_trace.py`（13 条）覆盖落盘/三态/fix_state/旁路降级/双入口/CLI/副本一致。
 
 **诚实边界**：存在性核验只能发现「模块 / 顶层符号不存在」这类结构性幻觉，发现不了属性级（如 `exp.action`）和运行时语义错误；
 依赖动态 `__getattr__` / 星号导入的模块会被跳过；Hook 调用 verify_code 时使用真实 cwd 做根目录，未覆盖 shell 重定向写文件等路径。

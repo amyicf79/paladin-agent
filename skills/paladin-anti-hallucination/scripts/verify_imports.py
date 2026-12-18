@@ -13,6 +13,9 @@
   4. 模块含 `*` 导入、`__getattr__`、二进制扩展或命名空间包时跳过符号检查。
 
 退出码：0 = 全部通过；1 = 有违规或语法错误；2 = 用法错误。
+
+核验轨迹：每次运行追加一条到 ~/.paladin/verify-trace.jsonl（可由
+PALADIN_VERIFY_TRACE 覆盖）；写盘失败不影响判定。轨迹三态与 verify_claim 对齐。
 """
 from __future__ import annotations
 
@@ -23,8 +26,47 @@ import importlib.util
 import json
 import os
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Dict, Iterator, List, Optional
+
+_TRACE_ENV = "PALADIN_VERIFY_TRACE"
+_TRACE_DEFAULT = "~/.paladin/verify-trace.jsonl"
+
+
+def _trace(verifier: str, subject: str, verdict: str, violations: int, detail: str = "") -> None:
+    """旁路留痕，零依赖；任何失败都静默跳过，绝不干扰核验结果。"""
+    try:
+        raw = os.environ.get(_TRACE_ENV, "").strip()
+        target = Path(raw if raw else _TRACE_DEFAULT).expanduser()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        prior: List[dict] = []
+        try:
+            for line in target.read_text(encoding="utf-8").splitlines()[-500:]:
+                row = json.loads(line)
+                if isinstance(row, dict):
+                    prior.append(row)
+        except (OSError, ValueError):
+            pass
+        fix_state = "first_pass"
+        for row in reversed(prior):
+            if row.get("subject") == subject:
+                fix_state = "after_fix" if row.get("verdict") in ("blocked", "unverified") else "first_pass"
+                break
+        entry: Dict[str, object] = {
+            "ts": datetime.now().isoformat(timespec="seconds"),
+            "verifier": verifier,
+            "subject": subject,
+            "verdict": verdict if verdict in ("verified", "unverified", "blocked") else "unverified",
+            "violations": max(0, int(violations)),
+            "fix_state": fix_state,
+        }
+        if detail:
+            entry["detail"] = detail[:500]
+        with target.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
 
 
 def _dedupe_dirs(paths: List[Path]) -> List[Path]:
@@ -326,6 +368,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     root = Path(args.root).resolve()
     if not root.is_dir():
         print(f"root not found: {root}", file=sys.stderr)
+        _trace("verify_imports", "<usage-error>", "unverified", 0, f"root not found: {root}")
         return 2
 
     reports = []
@@ -345,11 +388,13 @@ def main(argv: Optional[List[str]] = None) -> int:
             except OSError as e:
                 reports.append({"file": label, "violations": [{"line": 0, "message": f"cannot read file: {e}"}]})
                 failed = True
+                _trace("verify_imports", label, "unverified", 1, f"cannot read file: {e}")
                 continue
         vs = check_source(source, root=root, file_path=file_path)
         if vs:
             failed = True
         reports.append({"file": label, "violations": vs})
+        _trace("verify_imports", label, "blocked" if vs else "verified", len(vs))
 
     if args.as_json:
         print(json.dumps(reports, ensure_ascii=False, indent=2))

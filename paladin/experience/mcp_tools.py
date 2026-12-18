@@ -787,10 +787,20 @@ class PaladinTools:
         return payload
 
     # -- 3) verify_code ---------------------------------------------------- #
+    @staticmethod
+    def _trace_verify(verifier: str, subject: str, verdict: str, violations: List[str], detail: str = "") -> None:
+        """旁路留痕：轨迹写盘失败绝不影响核验结论。"""
+        try:
+            from paladin.verification.trace_log import record as record_trace
+            record_trace(verifier, subject, verdict, len(violations), detail=detail)
+        except Exception:
+            pass
+
     def verify_code(self, args: Dict[str, Any]) -> Dict[str, Any]:
         code = args.get("code")
         file_path = args.get("file_path")
         if code is None and file_path is None:
+            self._trace_verify("verify_code", "<no-input>", "unverified", [], "missing code and file_path")
             return {"error": "code or file_path is required"}
         policy = dict(args.get("policy") or {})
         allow_subprocess = bool(policy.get("allow_subprocess", False))
@@ -806,6 +816,7 @@ class PaladinTools:
             try:
                 code = resolved_path.read_text(encoding="utf-8")  # type: ignore[union-attr]
             except OSError as e:
+                self._trace_verify("verify_code", str(resolved_path), "unverified", [], f"cannot read file: {e}")
                 return {"error": f"cannot read file: {e}"}
         code = str(code)
 
@@ -857,13 +868,17 @@ class PaladinTools:
             "reproduction_count": 0,
             "reproduced_by": [],
         }
-        return {
+        result = {
             "passed": passed,
             "sandbox_policy_passed": policy_ok,
             "violations": violations,
             "evidence": evidence,
             "audit_id": _audit_id("sbx", [code[:80], check_command, violations]),
         }
+        subject = str(resolved_path) if resolved_path is not None else "<inline>"
+        verdict = "verified" if passed else "blocked"
+        self._trace_verify("verify_code", subject, verdict, violations, check_command or "ast_policy")
+        return result
 
     # -- 4) record_experience ---------------------------------------------- #
     def record_experience(self, args: Dict[str, Any]) -> Dict[str, Any]:

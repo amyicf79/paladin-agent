@@ -68,7 +68,7 @@ MCP config:
 - `paladin migrate-experience <store_dir>` — dry-run v1 -> v2 migration preview
 - `paladin migrate-experience <store_dir> --apply` — back up as .v1.bak then migrate in place
 - `paladin seed-examples --store ~/.paladin/capsules` — write 4 anti-hallucination seed capsules (idempotent, promoted via repo-verifier)
-- `cd migration-kit && python -m pytest -q` — 169 passed (Python 3.12)
+- `cd migration-kit && python -m pytest -q` — 182 passed (Python 3.12)
 
 ## Docs
 
@@ -85,3 +85,8 @@ MCP config:
 - Install: copy `skills/paladin-anti-hallucination/` to `~/.workbuddy/skills/` (user-level).
 - Run standalone: `python skills/paladin-anti-hallucination/scripts/verify_imports.py <files|-> --root . [--json]`
   exit 0 = ok, 1 = violations/syntax error, 2 = usage error.
+- Verification trace: every `verify_code` / `verify_imports.py` run appends a record to `~/.paladin/verify-trace.jsonl`
+  (override with `PALADIN_VERIFY_TRACE`); fields ts/verifier/subject/verdict(verified|unverified|blocked)/violations/fix_state.
+  `fix_state=after_fix` when the same subject was previously blocked. Tracing is side-effect only — write failure never changes the gate verdict.
+- `paladin verify-log --last 20 [--json]` — review the trace (what was verified, how many blocked, which were re-verified after fix).
+- WorkBuddy has no tool-level hook; "real-time" is the Skill's in-loop beat: verify immediately after each write, then record.

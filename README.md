@@ -10,7 +10,7 @@
 Paladin 不是又一个 Agent，而是挂在 Claude Code / Cursor 等编码 Agent 前面的**零依赖门禁**（stdio MCP Server，JSON-RPC 2.0）：
 落在经验库里的是**经验胶囊（Schema v2）**，必须经另一个 Agent 独立复现才会从隔离区晋升为可用；生成的代码先过 AST 静态安检，重试前先过预算熔断。
 
-> 零第三方依赖（纯标准库）· Python ≥ 3.10 · Apache-2.0 · 169 passed pytest
+> 零第三方依赖（纯标准库）· Python ≥ 3.10 · Apache-2.0 · 182 passed pytest
 
 ## ⚡ 30 秒接入
 
@@ -93,7 +93,7 @@ MCP 工具需要模型主动调用；挂上宿主 Hook 后，Write / Edit / Mult
 
 ```bash
 # 测试（在 migration-kit 目录下运行）
-cd migration-kit && python -m pytest -q          # 169 passed
+cd migration-kit && python -m pytest -q          # 182 passed
 
 # CLI
 paladin --help
@@ -139,11 +139,16 @@ MCP 是 advisory，模型不一定会主动调 `verify_code`。`skills/paladin-a
   退出码 `0` 通过 / `1` 违规 / `2` 用法错误；支持文件或 stdin、`--root`、`--json`。
 - **安装**：把 `skills/paladin-anti-hallucination/` 放到 `~/.workbuddy/skills/`（用户级），WorkBuddy 目录即可发现。
 - **同源回归**：`test_anti_hallucination_skill_regression.py` 用真实幻觉样本对比仓库副本与 `verify_code` 的判定和违规文本，双实现漂移即失败；同时锁定三类静态盲区（属性级 / CLI 子命令 / 星号导入）与 `0/1/2` 退出码。
+- **核验轨迹（执行循环内嵌监控）**：`verify_code` 与 `verify_imports.py` 每次核验追加一条到
+  `~/.paladin/verify-trace.jsonl`（`PALADIN_VERIFY_TRACE` 可改路径）；三态 `verified/unverified/blocked`，
+  `fix_state` 自动识别「修正后重验」。写盘旁路、失败不影响判定。`paladin verify-log --last 20` 回看
+  （`--json` 机器可读）。WorkBuddy 无工具级 hook，「实时」靠 Skill 的「落盘即验、验后即记」节拍实现。
 
 ```bash
 python skills/paladin-anti-hallucination/scripts/verify_imports.py path/to/file.py --root .
 printf 'from paladin.entropy_budget import EntropyBudget\n' \
   | python skills/paladin-anti-hallucination/scripts/verify_imports.py - --root .
+paladin verify-log --last 20          # 回看这轮验了几次、抓到几次、哪些是修正后重验
 ```
 
 ## 📚 文档

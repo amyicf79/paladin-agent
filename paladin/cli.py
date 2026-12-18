@@ -6,7 +6,7 @@ cli.py — Paladin 脚手架 CLI
     paladin init my_project     # 创建新项目
     paladin --help              # 查看帮助
 """
-import os, sys, shutil, argparse
+import os, sys, shutil, argparse, json
 from pathlib import Path
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
@@ -86,6 +86,13 @@ def main(argv=None):
         help="写入 4 条防幻觉种子胶囊（幂等；需 PALADIN_CAPSULE_DIR 或 --store）",
     )
     seed_cmd.add_argument("--store", default="~/.paladin/capsules", help="胶囊库目录")
+    log_cmd = sub.add_parser(
+        "verify-log",
+        help="回看核验轨迹（~/.paladin/verify-trace.jsonl，可用 PALADIN_VERIFY_TRACE 覆盖）",
+    )
+    log_cmd.add_argument("--last", type=int, default=20, help="只看最近 N 条（默认 20）")
+    log_cmd.add_argument("--path", default=None, help="轨迹文件路径（覆盖环境变量）")
+    log_cmd.add_argument("--json", action="store_true", dest="as_json", help="输出原始 JSON")
 
     args = parser.parse_args(argv)
     if args.command == "init":
@@ -119,6 +126,31 @@ def main(argv=None):
         for row in rows:
             mark = "NEW" if row["created"] else "SKIP"
             print(f"  [{mark}] {row['capsule_id']}  status={row['status']}  {row['trigger_pattern'][:48]}")
+        return 0
+    elif args.command == "verify-log":
+        from paladin.verification.trace_log import read_last, read_stats, trace_path
+        from pathlib import Path as _Path
+
+        tp = _Path(args.path).expanduser() if args.path else None
+        path = trace_path(tp)
+        rows = read_last(args.last, path=tp)
+        if args.as_json:
+            print(json.dumps(rows, ensure_ascii=False, indent=2))
+            return 0
+        stats = read_stats(path=tp)
+        print(f"trace: {path}")
+        if not rows:
+            print("  (no records yet — 跑一次 verify_code / verify_imports.py 即会留痕)")
+            return 0
+        print(f"  {'TIME':19} {'VERDICT':11} {'FIX':10} {'VIOL':>4}  VERIFIER / SUBJECT")
+        for r in rows:
+            ts = str(r.get("ts", ""))[11:19] or str(r.get("ts", ""))[:19]
+            verdict = str(r.get("verdict", "?"))
+            fix = str(r.get("fix_state", ""))
+            print(f"  {ts:19} {verdict:11} {fix:10} {int(r.get('violations', 0)):>4}  "
+                  f"{r.get('verifier', '?')} / {r.get('subject', '?')}")
+        print(f"  total={stats['total']}  verified={stats['verified']}  unverified={stats['unverified']}  "
+              f"blocked={stats['blocked']}  after_fix={stats['after_fix']}")
         return 0
     elif args.command == "demo":
         from paladin.config import load_config

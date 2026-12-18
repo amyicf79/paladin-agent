@@ -114,9 +114,31 @@ printf 'from pkg.mod import Thing\n' | python ~/.workbuddy/skills/paladin-anti-h
 | `Experience.action` | `Experience` 字段里没有 `action`；`ExperienceStore` 是 dataclass |
 | `paladin validate` 命令 | CLI 只有 `init / demo / optimize / run / migrate-experience / seed-examples` |
 
+## 执行循环硬节拍（落盘即验，验后即记）
+
+WorkBuddy 不提供工具级 hook，**「实时」只能内嵌在执行循环本身**。每写一步就走一遍这个节拍，
+不要攒到最后交付前才想起验一次：
+
+```
+准备证据(先 grep) → 落盘改动(Write/Edit) → 立刻核验 → 分层断言 → 下一轮
+                                  ↑              ↓
+                                  └── blocked 就修正后重验 ──┘
+```
+
+1. **落盘即验**：每个新增/改动的 `.py`，写完**当场**跑 `verify_imports.py`（或 MCP `verify_code`），不等交付。
+2. **验后即记**：核验脚本自动追加一条到 `~/.paladin/verify-trace.jsonl`（`PALADIN_VERIFY_TRACE` 可改路径）。
+   写盘失败不影响判定——轨迹是旁路证据，不是门禁。
+3. **随时回看**：`paladin verify-log --last 20` 看这轮验了几次、抓到几次、哪几次是修正后重验（`after_fix`）。
+4. **blocked 必须闭环**：出现 `undefined_reference` 按最近邻建议修正后重验；轨迹里应能看到
+   同一 subject 从 `blocked` 变成 `verified`、`fix_state=after_fix`。没有这条链就等于没验。
+
+> 轨迹三态与 `verify_claim` 对齐：`verified` / `unverified` / `blocked`。
+> `unverified`（读不到文件、用法错误、事实类）留白不拦，只作记录。
+
 ## 交付前自检清单
 
-- [ ] 本次新增/修改的 `.py` 已过 `verify_code` 或 `verify_imports.py`，无 `undefined_reference`
+- [ ] 本次新增/修改的 `.py` 每个都在写完当场过了 `verify_imports.py` / `verify_code`，轨迹里有对应记录
+- [ ] 出现过的 `blocked` 都已修正后重验，轨迹里能看到 `after_fix` 的闭环
 - [ ] 回复里引用的每个路径 / 类 / 函数 / 签名 / 数字 / 来源都有 `grep` / `inspect` / 测试 / 检索输出作证据
 - [ ] 没有把草案、记忆或别人给的内容当成已验证事实
 - [ ] 未核实项已单独标注「未核实」；没有悄悄省略
