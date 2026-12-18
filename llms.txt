@@ -68,7 +68,7 @@ MCP config:
 - `paladin migrate-experience <store_dir>` — dry-run v1 -> v2 migration preview
 - `paladin migrate-experience <store_dir> --apply` — back up as .v1.bak then migrate in place
 - `paladin seed-examples --store ~/.paladin/capsules` — write 4 anti-hallucination seed capsules (idempotent, promoted via repo-verifier)
-- `cd migration-kit && python -m pytest -q` — 138 passed (Python 3.12)
+- `cd migration-kit && python -m pytest -q` — 139 passed (Python 3.12)
 
 ## Docs
 

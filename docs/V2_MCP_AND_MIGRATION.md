@@ -4,7 +4,7 @@
 > `paladin/experience/capsule.py`、`store.py`、`migration.py`、`mcp_tools.py`，
 > 以及 `paladin/integrations/paladin_mcp_server.py`（stdio JSON-RPC 2.0 门禁 server，替换旧 v0.1）；
 > 离线迁移命令并入 `paladin migrate-experience <store_dir> [--apply]`。
-> 测试：`paladin-agent-repo/migration-kit/tests/` 共 **138 passed**（Python 3.12 / pytest，零第三方依赖）。
+> 测试：`paladin-agent-repo/migration-kit/tests/` 共 **139 passed**（Python 3.12 / pytest，零第三方依赖）。
 
 ---
 
@@ -133,7 +133,7 @@ paladin seed-examples --store ~/.paladin/capsules   # 写入 4 条防幻觉种�
 
 ```bash
 cd paladin-agent-repo/migration-kit
-python -m pytest -q           # 138 passed（8 冒烟 + 74 v2 + 1 CLI + 4 读取投影 + 4 写入 v2 + 15 check_budget 信号 + 15 PreToolUse Hook + 17 存在性核验/种子胶囊/最近邻建议）
+python -m pytest -q           # 139 passed（8 冒烟 + 74 v2 + 1 CLI + 4 读取投影 + 4 写入 v2 + 15 check_budget 信号 + 15 PreToolUse Hook + 18 存在性核验/种子胶囊/最近邻建议）
 ```
 
 ## 五、读取侧 v2 投影（与旧 `experience_store` 共存）
@@ -243,9 +243,17 @@ Bash 内联 `python -c` 与 heredoc、普通 Bash 不建 store、Fail-Open 与 `
 **种子胶囊**：`paladin seed-examples --store <dir>` 把本轮真实踩过的 4 个幻觉（entropy_budget 路径、metacognition_gate 签名、Experience.action 字段、paladin validate 命令）写成 Schema v2 胶囊，
 幂等写入；每条带有效 evidence，并由独立 `paladin-repo-verifier` 记一次 success 晋升 ACTIVE（`extra.seed=true` 明示种子身份，不冒充线上真实复现）。
 
-**最近邻建议**：`module ... not found` / `has no symbol ...` 报错末尾会附 `(did you mean: '...'?)`。
+**最近邻建议**：`module ... not found` / `has no symbol ...` 报错末尾会附 `(did you mean: '...'?)`（最多 2 个候选）。
 模块建议只扫描项目根（cwd、cwd/src、文件目录、`reference_roots`）下的 `.py` 模块点路径，**不扫 sys.path**；
-符号建议从目标模块静态顶层符号里取；按 `difflib.SequenceMatcher.ratio` ≥ 0.62 且与最佳候选差 ≤ 0.08 过滤噪声
+符号建议从目标模块静态顶层符号里取。打分规则（`_match_score`，纯 `difflib`）：
+
+- 单段目标（顶层模块名 / 符号名）：直接用整体 `SequenceMatcher.ratio`；
+- 点路径目标：`0.5 * 整体 ratio + 0.5 * 末段（模块名）ratio`，且两端根包名必须一致或相似（ratio ≥ 0.7），
+  避免 `paladin.` 公共前缀把 `paladin.app` / `paladin.cli` 这类短模块抬成噪声建议；
+- 取 score ≥ 0.62 且与最佳候选相差 ≤ 0.05 的 top-2（`gap` 收紧后多候选噪声清零）。
+
+实测（全仓库 61 个 paladin 模块的 typo 变体 + 629 个符号 typo 变体）：top-1 命中 100%、多候选噪声 0；
+`paladin.capsule` → `paladin.experience.capsule`（不再指向 paladin.app / cli），`paladin.xyz`、`configs`、`myproj.core` 均无建议。
 （例如 `paladin.entropy_budget` → `paladin.gating.entropy_budget`，`Experience` → `ExperienceCapsule`）。
 
 **WorkBuddy 侧 Skill 分发**：`skills/paladin-anti-hallucination/`（`SKILL.md` + `scripts/verify_imports.py`，零依赖）

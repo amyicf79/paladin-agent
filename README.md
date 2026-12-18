@@ -10,7 +10,7 @@
 Paladin 不是又一个 Agent，而是挂在 Claude Code / Cursor 等编码 Agent 前面的**零依赖门禁**（stdio MCP Server，JSON-RPC 2.0）：
 落在经验库里的是**经验胶囊（Schema v2）**，必须经另一个 Agent 独立复现才会从隔离区晋升为可用；生成的代码先过 AST 静态安检，重试前先过预算熔断。
 
-> 零第三方依赖（纯标准库）· Python ≥ 3.10 · Apache-2.0 · 138 passed pytest
+> 零第三方依赖（纯标准库）· Python ≥ 3.10 · Apache-2.0 · 139 passed pytest
 
 ## ⚡ 30 秒接入
 
@@ -93,7 +93,7 @@ MCP 工具需要模型主动调用；挂上宿主 Hook 后，Write / Edit / Mult
 
 ```bash
 # 测试（在 migration-kit 目录下运行）
-cd migration-kit && python -m pytest -q          # 138 passed
+cd migration-kit && python -m pytest -q          # 139 passed
 
 # CLI
 paladin --help

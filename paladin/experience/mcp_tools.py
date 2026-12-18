@@ -368,13 +368,31 @@ def _iter_repo_modules(roots: List[Path], limit: int = 1500):
                         return
 
 
+def _match_score(target: str, cand: str) -> float:
+    """最近邻打分：整体相似度 + 末段（模块/文件名）相似度各半，避免公共前缀（paladin.）抬高噪声候选；
+    点路径再要求首段（根包名）大致一致，避免不同项目同名末段被当建议；
+    单段目标（无 `.`）只用整体相似度，避免 config 这类短名被 `paladin.config` 吸附。"""
+    base = difflib.SequenceMatcher(None, target, cand).ratio()
+    if "." not in target:
+        return base
+    tail = difflib.SequenceMatcher(
+        None, target.rsplit(".", 1)[-1], cand.rsplit(".", 1)[-1]
+    ).ratio()
+    score = 0.5 * base + 0.5 * tail
+    if "." in cand:
+        t_root, c_root = target.split(".", 1)[0], cand.split(".", 1)[0]
+        if t_root != c_root and difflib.SequenceMatcher(None, t_root, c_root).ratio() < 0.7:
+            return 0.0
+    return score
+
+
 def _close_matches(
-    target: str, candidates: List[str], *, n: int = 2, cutoff: float = 0.62, gap: float = 0.08
+    target: str, candidates: List[str], *, n: int = 2, cutoff: float = 0.62, gap: float = 0.05
 ) -> List[str]:
-    """按 SequenceMatcher.ratio 取最近邻，并过滤掉比最佳候选低太多的噪声候选。"""
+    """按 _match_score 取最近邻，并过滤掉比最佳候选低太多的噪声候选。"""
     scored = []
     for cand in candidates:
-        r = difflib.SequenceMatcher(None, target, cand).ratio()
+        r = _match_score(target, cand)
         if r >= cutoff:
             scored.append((r, cand))
     if not scored:

@@ -88,6 +88,22 @@ def test_real_repo_suggestions_point_to_actual_api(tmp_path):
     ), bad_sym["violations"]
 
 
+def test_suggestions_ignore_prefix_noise_and_unrelated_names(tmp_path):
+    """公共前缀 paladin. 不能把 paladin.app/cli 噪声抬到真实目标之上；无关名字不给建议。"""
+    tools = PaladinTools(CapsuleStore(tmp_path / "caps"), cwd=str(REPO_ROOT))
+
+    v = tools.verify_code({"code": "from paladin.capsule import ExperienceCapsule\n"})
+    assert v["passed"] is False
+    msg = next(x for x in v["violations"] if "did you mean" in x)
+    assert "paladin.experience.capsule" in msg
+    assert "paladin.app" not in msg and "paladin.cli" not in msg
+
+    for code in ("from paladin.xyz import nothing\n", "import configs\n", "from myproj.core import X\n"):
+        r = tools.verify_code({"code": code})
+        assert r["passed"] is False, code
+        assert all("did you mean" not in x for x in r["violations"]), (code, r["violations"])
+
+
 def test_stdlib_imports_are_not_false_positives(tmp_path):
     tools = PaladinTools(CapsuleStore(tmp_path / "capsules"), cwd=str(tmp_path))
     code = (
