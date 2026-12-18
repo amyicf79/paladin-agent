@@ -88,6 +88,7 @@ class SemanticSearch:
         self.ngram_range = ngram_range
         self.max_features = max_features
         self._index_built = False
+        self._build_key = None
 
         # 索引数据
         self._vocab: Dict[str, int] = {}
@@ -178,6 +179,12 @@ class SemanticSearch:
 
         self._doc_count = len(docs)
         self._index_built = True
+        self._build_key = (
+            os.path.abspath(store_dir),
+            include_quarantine,
+            include_poisoned,
+            include_deprecated,
+        )
         return self._doc_count
 
     def search(

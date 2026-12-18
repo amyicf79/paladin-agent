@@ -6,10 +6,22 @@ v1.0.1 — 经验库叶片
 
 import json
 import hashlib
+import os
 from pathlib import Path
 from dataclasses import dataclass, field
 from typing import List, Dict, Any, Optional
-from datetime import datetime
+from datetime import datetime, timezone
+
+# v2 门禁：经验胶囊 Schema v2（写入默认隔离，不伪造跨 Agent 复现证据）
+from paladin.experience.capsule import (
+    CapsuleStatus,
+    EnvSignature,
+    ExperienceCapsule,
+    ReputationState,
+    VerificationEvidence,
+    make_capsule_id,
+    normalize_error_signature,
+)
 
 # v1.2: 语义检索引擎
 from paladin.semantic_search import SemanticSearch, get_engine
@@ -33,11 +45,96 @@ class Experience:
     success: bool = True
 
 
+# ── v2 单写适配：PALADIN_WRITE_SCHEMA 灰度/回滚开关 ───────────────────────
+_V1_WRITE_MODES = {"v1", "1", "false", "legacy"}
+
+
+def _should_write_v2(write_v2: Optional[bool] = None) -> bool:
+    """写入格式决策：显式构造参数 > 环境变量 PALADIN_WRITE_SCHEMA > 默认 v2。
+
+    环境变量在每次写入时实时读取，设 `PALADIN_WRITE_SCHEMA=v1` 可秒级回退到
+    旧 v1 写入格式（无需重启进程或回滚代码）。
+    """
+    if write_v2 is not None:
+        return bool(write_v2)
+    env_mode = os.getenv("PALADIN_WRITE_SCHEMA", "v2").strip().lower()
+    return env_mode not in _V1_WRITE_MODES
+
+
+def _experience_to_capsule(exp: Any, source_agent: str = "paladin-local") -> ExperienceCapsule:
+    """旧版 Experience -> Schema v2 ExperienceCapsule（写入默认隔离）。
+
+    纪律：
+    - status 恒为 QUARANTINE，reproduction_count / reproduced_by 保持为空，
+      绝不伪造跨 Agent 独立复现证据；后续由 report_outcome 驱动晋升。
+    - 仓库实际 Experience 没有 action 字段：优先取对象上的可选 action，
+      否则用 repaired_code 作为 solution_summary 兜底（避免投影后 action 为空）。
+    - v1 原始字段（tool_name / error_type / error_message / original_code /
+      success）存入 extra，供 project_capsule_for_search 无损还原。
+    """
+    tool_name = str(getattr(exp, "tool_name", "") or "")
+    problem = str(getattr(exp, "problem_signature", "") or "")
+    error_type = str(getattr(exp, "error_type", "") or "")
+    error_message = str(getattr(exp, "error_message", "") or "")
+    original_code = str(getattr(exp, "original_code", "") or "")
+    repaired_code = str(getattr(exp, "repaired_code", "") or "")
+    success = bool(getattr(exp, "success", False))
+    action = str(getattr(exp, "action", "") or "")
+    created_at = str(getattr(exp, "timestamp", "") or datetime.now(timezone.utc).isoformat())
+
+    error_sig = (
+        normalize_error_signature(error_type, error_message)
+        if (error_type or error_message)
+        else ""
+    )
+    env = EnvSignature(os_name="any", python_version="3.10", tags=["from-experience-store"])
+    # 确定性 ID（与旧 v1 的去重语义一致：同一 tool+问题+错误覆盖同一文件）
+    capsule_id = make_capsule_id(f"{tool_name}|{problem}", error_sig, env.fingerprint())
+
+    # 本地记录成功只作为“自证”证据，无独立复现，状态仍是 QUARANTINE
+    evidence: Optional[VerificationEvidence] = None
+    if success:
+        evidence = VerificationEvidence(
+            passed=True,
+            validator_version="paladin-experience-store/2.0",
+            command_or_check="experience_store.add_experience",
+            stdout_summary=f"local record marked success=True for tool={tool_name}"[:500],
+            verified_at=created_at,
+            sandbox_policy_passed=True,
+            reproduction_count=0,
+            reproduced_by=[],
+        )
+
+    return ExperienceCapsule(
+        schema_version="2.0",
+        capsule_id=capsule_id,
+        status=CapsuleStatus.QUARANTINE,
+        trigger_pattern=problem,
+        error_signature=error_sig,
+        solution_summary=action or repaired_code,
+        solution_steps=[action] if action else [],
+        patch_or_snippet=repaired_code,
+        env=env,
+        evidence=evidence,
+        reputation=ReputationState(score=0.5),
+        source_agent=source_agent,
+        created_at=created_at,
+        extra={
+            "v1_tool_name": tool_name,
+            "v1_error_type": error_type,
+            "v1_error_message": error_message,
+            "v1_original_code": original_code,
+            "v1_success": success,
+        },
+    )
+
+
 @dataclass
 class ExperienceStore:
-    """经验库：存储和检索修复记录"""
+    """经验库：存储和检索修复记录（读侧双读投影，写侧默认 Schema v2 单写）"""
     storage_dir: str = "experience_store"
     max_entries: int = 1000
+    write_v2: Optional[bool] = None
 
     def __post_init__(self):
         # 使用绝对路径：基于本文件所在目录解析
@@ -61,6 +158,41 @@ class ExperienceStore:
             json.dump(self.index, f, indent=2, ensure_ascii=False)
 
     def add_experience(self, exp: Experience) -> str:
+        """写入一条经验，返回落盘文件名（对外契约不变）。
+
+        默认写 Schema v2（QUARANTINE 隔离）；设 PALADIN_WRITE_SCHEMA=v1 或
+        构造参数 write_v2=False 时回退旧 v1 写入格式。
+        """
+        if _should_write_v2(self.write_v2):
+            return self._add_experience_v2(exp)
+        return self._add_experience_v1(exp)
+
+    def _add_experience_v2(self, exp: Experience) -> str:
+        capsule = _experience_to_capsule(exp)
+        filename = f"{capsule.capsule_id}.json"
+        filepath = self.path / filename
+
+        with open(filepath, 'w', encoding='utf-8') as f:
+            json.dump(capsule.to_dict(), f, indent=2, ensure_ascii=False)
+
+        self.index.append({
+            # 兼容旧 index.json 契约
+            "file": filename,
+            "tool_name": exp.tool_name,
+            "error_type": exp.error_type,
+            "problem_signature": exp.problem_signature,
+            "success": bool(exp.success),
+            "timestamp": exp.timestamp,
+            # v2 元数据
+            "schema_version": "2.0",
+            "capsule_id": capsule.capsule_id,
+            "status": capsule.status.value,
+        })
+        self._save_index()
+        return filename
+
+    def _add_experience_v1(self, exp: Experience) -> str:
+        """旧 v1 写入路径（回滚开关用，保持与改造前逐字段一致）。"""
         hash_input = f"{exp.tool_name}:{exp.error_type}:{exp.error_message[:50]}"
         file_hash = hashlib.md5(hash_input.encode()).hexdigest()[:8]
         filename = f"{exp.tool_name}_{file_hash}.json"
@@ -88,25 +220,50 @@ class ExperienceStore:
         return filename
 
     def find_similar(self, error_type: str, error_message: str,
-                     tool_name: Optional[str] = None) -> List[Experience]:
-        """查找相似经验 — v1.2 使用语义检索替代关键词重叠"""
+                     tool_name: Optional[str] = None,
+                     *,
+                     include_quarantine: bool = False,
+                     include_poisoned: bool = False,
+                     include_deprecated: bool = False) -> List[Experience]:
+        """查找相似经验 — v1.2 使用语义检索替代关键词重叠
+
+        v2 默认只检索 ACTIVE 胶囊；quarantine / poisoned / deprecated 需显式
+        通过同名开关放行（放行时索引与二次回读投影使用同一组开关）。
+        """
         from paladin.experience.store import read_projected_record
 
         results = []
-        
+
         # 构建查询：结合error_type和error_message
         query = f"{error_type} {error_message}"
-        
-        # 使用语义检索
+
+        # 使用语义检索（过滤开关变化时重建索引，避免复用旧口径缓存）
         engine = get_engine()
-        if not engine._index_built:
-            engine.build_index(str(self.path))
-        
+        build_key = (
+            os.path.abspath(str(self.path)),
+            include_quarantine,
+            include_poisoned,
+            include_deprecated,
+        )
+        if not engine._index_built or getattr(engine, "_build_key", None) != build_key:
+            engine.build_index(
+                str(self.path),
+                include_quarantine=include_quarantine,
+                include_poisoned=include_poisoned,
+                include_deprecated=include_deprecated,
+            )
+
         hits = engine.search(query, top_k=5, tool_filter=tool_name)
-        
+
         for hit in hits:
             filename = hit['filename']
-            data = read_projected_record(self.path, filename)
+            data = read_projected_record(
+                self.path,
+                filename,
+                include_quarantine=include_quarantine,
+                include_poisoned=include_poisoned,
+                include_deprecated=include_deprecated,
+            )
             if data is None:
                 continue
             results.append(Experience(
@@ -119,12 +276,16 @@ class ExperienceStore:
                 timestamp=data.get("timestamp", ""),
                 success=data.get("success", True)
             ))
-        
+
         return results
 
     def topo_find_similar(self, error_type: str, error_message: str,
                           tool_name: Optional[str] = None,
-                          top_k: int = 5) -> List[Experience]:
+                          top_k: int = 5,
+                          *,
+                          include_quarantine: bool = False,
+                          include_poisoned: bool = False,
+                          include_deprecated: bool = False) -> List[Experience]:
         """v1.3: 拓扑感知的相似经验查找
 
         使用小世界网络的社区结构和捷径路由来排序结果。
@@ -135,8 +296,19 @@ class ExperienceStore:
         from paladin.experience.store import read_projected_record
 
         graph = get_graph()
-        if not graph._built:
-            graph.build(str(self.path))
+        build_key = (
+            os.path.abspath(str(self.path)),
+            include_quarantine,
+            include_poisoned,
+            include_deprecated,
+        )
+        if not graph._built or getattr(graph._ss, "_build_key", None) != build_key:
+            graph.build(
+                str(self.path),
+                include_quarantine=include_quarantine,
+                include_poisoned=include_poisoned,
+                include_deprecated=include_deprecated,
+            )
 
         hits = graph.topo_search(query, top_k=top_k)
 
@@ -145,7 +317,13 @@ class ExperienceStore:
             if tool_name and tool_name not in hit.get('tool_name', ''):
                 continue
             filename = hit['filename']
-            data = read_projected_record(self.path, filename)
+            data = read_projected_record(
+                self.path,
+                filename,
+                include_quarantine=include_quarantine,
+                include_poisoned=include_poisoned,
+                include_deprecated=include_deprecated,
+            )
             if data is None:
                 continue
             exp = Experience(

@@ -4,7 +4,7 @@
 > `paladin/experience/capsule.py`、`store.py`、`migration.py`、`mcp_tools.py`，
 > 以及 `paladin/integrations/paladin_mcp_server.py`（stdio JSON-RPC 2.0 门禁 server，替换旧 v0.1）；
 > 离线迁移命令并入 `paladin migrate-experience <store_dir> [--apply]`。
-> 测试：`paladin-agent-repo/migration-kit/tests/` 共 **87 passed**（Python 3.12 / pytest，零第三方依赖）。
+> 测试：`paladin-agent-repo/migration-kit/tests/` 共 **91 passed**（Python 3.12 / pytest，零第三方依赖）。
 
 ---
 
@@ -102,14 +102,16 @@ paladin migrate-experience <store_dir> --apply
 | `mcp_server.py` | `paladin/integrations/paladin_mcp_server.py`（替换旧 v0.1 的 3 工具版）：stdio 握手 / tools/list / tools/call / ping；经验库默认 `~/.paladin/capsules`，可用 `--store` 或 `PALADIN_CAPSULE_DIR` 覆盖 |
 | `migrate_cli.py` | 合并进 `paladin/cli.py` 的 `paladin migrate-experience` 子命令（默认 dry-run） |
 
-> 遗留：旧 `paladin/experience_store.py` 的 `ExperienceStore.add_experience` 仍写 v1 文件，
-> `semantic_search` / `experience_graph` 也按 v1 字段读取；切换写入到 Schema v2 需要同步适配这两个读取方，留到阶段 1 收尾。
+> 写入侧已切换：`paladin/experience_store.py` 的 `ExperienceStore.add_experience` 默认单写
+> Schema v2（`cap_*.json`，QUARANTINE 隔离、不伪造跨 Agent 复现证据，`index.json` 保留旧键
+> 并追加 `schema_version` / `capsule_id` / `status`）；设 `PALADIN_WRITE_SCHEMA=v1` 或构造
+> 参数 `write_v2=False` 可秒级回退旧 v1 写入格式。读取侧由下方投影层兼容存量 v1 文件。
 
 ## 四、本地验证
 
 ```bash
 cd paladin-agent-repo/migration-kit
-python -m pytest -q           # 87 passed（8 冒烟 + 74 v2 + 1 CLI + 4 读取投影）
+python -m pytest -q           # 91 passed（8 冒烟 + 74 v2 + 1 CLI + 4 读取投影 + 4 写入 v2）
 ```
 
 ## 五、读取侧 v2 投影（与旧 `experience_store` 共存）

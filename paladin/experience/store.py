@@ -3,7 +3,8 @@
 - 读：目录里的每个 `*.json` 都当作一条记录，v1 老记录在内存里惰性升级
   （read-time upgrade），不主动改盘。
 - 写：新增/更新一律写 Schema v2 JSON（`<capsule_id>.json`）。
-- 旧 `ExperienceStore.add_experience()` 的行为不受影响；本类只是 MCP 工具层的存储后端。
+- 旧 `ExperienceStore.add_experience()` 已切到默认单写 Schema v2（QUARANTINE），
+  可用 `PALADIN_WRITE_SCHEMA=v1` 或构造参数 `write_v2=False` 秒级回退旧格式。
 """
 from __future__ import annotations
 
