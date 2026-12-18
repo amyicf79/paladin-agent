@@ -4,7 +4,7 @@
 > `paladin/experience/capsule.py`、`store.py`、`migration.py`、`mcp_tools.py`，
 > 以及 `paladin/integrations/paladin_mcp_server.py`（stdio JSON-RPC 2.0 门禁 server，替换旧 v0.1）；
 > 离线迁移命令并入 `paladin migrate-experience <store_dir> [--apply]`。
-> 测试：`paladin-agent-repo/migration-kit/tests/` 共 **106 passed**（Python 3.12 / pytest，零第三方依赖）。
+> 测试：`paladin-agent-repo/migration-kit/tests/` 共 **121 passed**（Python 3.12 / pytest，零第三方依赖）。
 
 ---
 
@@ -132,7 +132,7 @@ paladin migrate-experience <store_dir> --apply
 
 ```bash
 cd paladin-agent-repo/migration-kit
-python -m pytest -q           # 106 passed（8 冒烟 + 74 v2 + 1 CLI + 4 读取投影 + 4 写入 v2 + 15 check_budget 信号）
+python -m pytest -q           # 121 passed（8 冒烟 + 74 v2 + 1 CLI + 4 读取投影 + 4 写入 v2 + 15 check_budget 信号 + 15 PreToolUse Hook）
 ```
 
 ## 五、读取侧 v2 投影（与旧 `experience_store` 共存）
@@ -172,3 +172,55 @@ python -m pytest -q           # 106 passed（8 冒烟 + 74 v2 + 1 CLI + 4 读取
   `poisoned` 毒经验默认不会进入检索或推荐结果。
 - `paladin/experience_store.py` 的 `find_similar` / `topo_find_similar` 已改用
   `read_projected_record`，命中 v2 记录时不会再读出空字段。
+
+## 六、PreToolUse 硬门禁 Hook（可选强制执行）
+
+入口：`paladin/integrations/paladin_hook.py`（`python -m paladin.integrations.paladin_hook`，零依赖），
+把 MCP `verify_code` 的同一套 AST 策略检查挂到宿主工具执行之前。
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -m paladin.integrations.paladin_hook --store ~/.paladin/capsules",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+### 退出码契约
+
+| 场景 | 退出码 | 行为 |
+|---|---|---|
+| `verify_code` 发现违规（含 AST 别名 / `getattr` 绕过） | `2` + stderr `[paladin-gate BLOCKED]` | 硬拦截，宿主把违规原因反馈给 Agent |
+| 合法代码 / 无 Python 目标 / 非目标工具 | `0`，stdout/stderr 静默 | 放行 |
+| 坏 JSON / 扫描器异常 / `verify_code` 内部报错 | 默认 `0` + stderr `[paladin-hook] internal error ... (fail-open)` | Fail-Open，不卡死开发 |
+| 同上，但传 `--strict` 或设 `PALADIN_HOOK_STRICT=1` | `2` + stderr `(fail-closed)` | Fail-Closed |
+
+### 覆盖范围（第一版，诚实边界）
+
+- **Write / write_file**：`.py` / `.pyw` 全文 AST 扫描。
+- **Edit / MultiEdit**：优先读取磁盘原文件并应用 `old_string -> new_string` 后扫描**完整新文件**；
+  文件缺失或 `old_string` 匹配失败时退回片段扫描——片段先尝试直接解析 / 包进函数体解析（不误杀缩进的局部编辑），
+  仍无法解析且命中高危正则（`os.system`、`subprocess.*`、`eval/exec/__import__` 等）才拦截。
+- **Bash / run_terminal_cmd**：仅提取内联 `python -c "..."` 与 `python - <<EOF ... EOF` 代码做 AST 扫描。
+- **未覆盖**：shell 重定向写 `.py`（`echo ... > a.py`）、非 `.py` 文件（`.sh` / `.ipynb`）、`pip` / `npm` 等命令，
+  以及不经过宿主的执行路径。已按 **Claude Code PreToolUse** 的 stdin JSON / exit-code 契约实现并测试；
+  其它宿主（Cursor 等）Hook 协议不同，需要薄适配层，未在本仓库验证。
+- **`check_budget` 不在 Hook 内调用**：Hook 每次调用是无状态的（没有可靠的 attempt 历史），只做 `verify_code`；
+  重复打转 / 预算熔断仍由 MCP 侧 `check_budget` 负责（后续可加 session 级状态文件再做联动）。
+
+### 测试
+
+`migration-kit/tests/test_paladin_hook.py` 共 15 条：危险 Write 拦截、安全 Write 放行、非 `.py` 跳过、
+Edit / MultiEdit 完整文件还原拦截、缺失文件片段兜底（安全片段 / 危险片段 / 无法解析正则兜底）、
+Bash 内联 `python -c` 与 heredoc、普通 Bash 不建 store、Fail-Open 与 `--strict` Fail-Closed、异常降级、空 stdin、子进程 `-m` 入口端到端。

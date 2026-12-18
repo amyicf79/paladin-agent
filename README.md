@@ -10,7 +10,7 @@
 Paladin 不是又一个 Agent，而是挂在 Claude Code / Cursor 等编码 Agent 前面的**零依赖门禁**（stdio MCP Server，JSON-RPC 2.0）：
 落在经验库里的是**经验胶囊（Schema v2）**，必须经另一个 Agent 独立复现才会从隔离区晋升为可用；生成的代码先过 AST 静态安检，重试前先过预算熔断。
 
-> 零第三方依赖（纯标准库）· Python ≥ 3.10 · Apache-2.0 · 106 passed pytest
+> 零第三方依赖（纯标准库）· Python ≥ 3.10 · Apache-2.0 · 121 passed pytest
 
 ## ⚡ 30 秒接入
 
@@ -35,6 +35,34 @@ pip install -e .
 
 经验胶囊默认存放在 `~/.paladin/capsules`（可用 `--store` 或 `PALADIN_CAPSULE_DIR` 覆盖）。
 
+### PreToolUse 硬门禁（可选，执行前拦截）
+
+MCP 工具需要模型主动调用；挂上宿主 Hook 后，Write / Edit / MultiEdit / Bash 执行前会被强制过一遍 AST 安检，
+`exit 2` 硬拦截并把违规原因反馈给 Agent，`exit 0` 放行。在 Claude Code 的 `.claude/settings.json` 中挂载：
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -m paladin.integrations.paladin_hook --store ~/.paladin/capsules",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+- 内部错误（坏 JSON / 扫描器崩溃）默认 **Fail-Open**（exit 0 + stderr 警告）；加 `--strict` 或设 `PALADIN_HOOK_STRICT=1` 切 **Fail-Closed**（exit 2）。
+- 覆盖范围：`.py` 的 Write 全文、Edit / MultiEdit 还原完整文件后扫描（文件缺失时退回片段扫描 + 高危模式兜底）、Bash 内的 `python -c` 与 `python - <<EOF`。
+- 未覆盖：shell 重定向写 `.py`、非 `.py` 文件、pip/npm 等命令；已按 Claude Code PreToolUse 的 stdin JSON / exit-code 契约实现，其它宿主需按其 Hook 协议加薄适配。
+
 ## 🛡 门禁闭环（5 个 MCP Tools）
 
 `recall_experience → check_budget → verify_code → record_experience → report_outcome`
@@ -57,15 +85,15 @@ pip install -e .
   设 `PALADIN_WRITE_SCHEMA=v1` 可秒级回退旧格式。
 - **AST 安检**：别名追踪（`import os as o` / `from os import system`）与 `getattr` 绕过都会被拦截。
 
-> 当前为 **advisory 门禁**：工具需要模型主动调用；`verify_code` 是 AST 静态安检而非隔离沙箱；
-> `check_budget` 由确定性预算/循环规则 + 真实 `MetacognitionGate`（可选 `task_signature`）与 `EntropyBudget` 库健康信号驱动，核心模块异常时自动回退纯启发式。
-> 强制拦截（代理 / hook）在后续阶段接入。
+> 两种交付模式：**advisory MCP 门禁**（模型主动调用 5 个工具）与 **PreToolUse 硬门禁**（宿主在工具执行前强制拦截，见上）。
+> `verify_code` 是 AST 静态安检而非隔离沙箱；`check_budget` 由确定性预算/循环规则 + 真实 `MetacognitionGate`（可选 `task_signature`）与 `EntropyBudget` 库健康信号驱动，核心模块异常时自动回退纯启发式。
+> Hook 第一版仅覆盖 `.py` 写入/编辑与 Bash 内联 Python，未覆盖的绕过路径见上；默认 Fail-Open，可切 Fail-Closed。
 
 ## 🧪 验证与命令行
 
 ```bash
 # 测试（在 migration-kit 目录下运行）
-cd migration-kit && python -m pytest -q          # 106 passed
+cd migration-kit && python -m pytest -q          # 121 passed
 
 # CLI
 paladin --help
@@ -84,7 +112,7 @@ python3 benchmarks/simulation_benchmark.py       # 仿真 / 基准测试
 - **工具合成、校验与自修复**（`codegen.py`、`validator.py`、`repair.py`、`loader.py`）：动态生成工具代码，静态/规则校验与零依赖加载，失败触发修复。
 - **预算门控与自适应调度**（`entropy_budget.py`、`metacognition_gate.py`、`adaptive_epsilon.py`、`cascade_scheduler.py`）：控制推理与探索开销。
 - **经验图谱、策略选择与评估**（`experience/`、`experience_store.py`、`experience_graph.py`、`experience_market.py`、`strategy_optimizer.py`、`reputation_tracker.py`）：经验胶囊沉淀、检索复用、效果评估。
-- **可观测性与外部接入**（`trace.py`、`audit_web.py`、`integrations/paladin_mcp_server.py`、`integrations/paladin_adapter.py`）：轨迹审计、MCP 门禁、对外接入。
+- **可观测性与外部接入**（`trace.py`、`audit_web.py`、`integrations/paladin_mcp_server.py`、`integrations/paladin_hook.py`、`integrations/paladin_adapter.py`）：轨迹审计、MCP 门禁、PreToolUse 硬拦截、对外接入。
 
 ```text
 用户任务 / 外部调用
