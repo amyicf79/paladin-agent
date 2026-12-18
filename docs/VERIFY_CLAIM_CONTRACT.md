@@ -101,5 +101,31 @@ paladin verify-fact --text "公司成立于 1999 年" \
 `--source-file` 从文件读来源，`--json` 机器可读；`blocked` 时退出码 1，其余 0。
 
 定位：Paladin 从「判决式门禁」转向「证据基础设施」。前者产出可忽略的 verdict，后者产出带来源与边界的
-evidence。结构幻觉用 `python_ast`/`repo_grep`，事实幻觉用 `source_grounding`；自动检索取证据是下一步，
-需要外部检索源，当前不接——没有来源就诚实留白。
+evidence。结构幻觉用 `python_ast`/`repo_grep`，事实幻觉用 `source_grounding`。
+
+## 八、检索增强编排（research_claim）
+
+`paladin.verification.research_claim(text, retriever)` 把「取来源」与「核验来源」解耦。检索器是注入的回调
+`retriever(query, limit) -> sources`（返回 `RetrievedSource` 列表，或含 `text/ref` 的 dict / `{"sources":[...]}`），
+全部来源拼进 `source_text` 后交给 `source_grounding` 判定，出处经 `source_ref` 单独传（不参与原子匹配）。
+
+- 核心库零依赖、不联网：CI 用返回固定来源的假检索器验证整条编排，不需要票据。
+- 检索器缺失 / 返回空 / 抛异常 → `unverified`（后者带 `degraded=True`），绝不伪造来源、绝不判 blocked。
+- 出处不放进 `source_text`：其中的数字会落入 grounding 数字原子的前缀窗口，误伤判定。
+
+### 腾讯文档桥接（WorkBuddy 侧，不进 CI）
+
+`skills/paladin-anti-hallucination/scripts/tdoc_sources.py` 是可选的取来源实现：
+调 `tencentdocs.py tdoc_call`（`manage.search_file` → `get_content`），票据由宿主注入，
+输出 `{"sources":[...], "error":...}`。两条硬纪律：
+1. **先 `tdoc_schema` 再传参**——`--search-args` / `--content-args-template` 由调用方查过 schema 后显式传入，
+   脚本不内嵌任何猜测的 API 参数；工具参数变了也不会静默出错。
+2. **取不到就留白**——无票据 / 无命中时输出 `sources: []` 并写明原因（exit 1），不伪造内容。
+
+闭环用法：
+```bash
+python skills/.../scripts/tdoc_sources.py --query "营收 30%" \
+  --search-args '{"query":"营收"}' --content-args-template '{"file_id":"{id}"}' > sources.json
+paladin verify-research --text "营收增长 30%" --sources-json sources.json
+```
+`blocked` 退出码 1，其余 0。当前 WorkBuddy 未授权腾讯文档连接器时，桥接脚本按上述纪律优雅降级。

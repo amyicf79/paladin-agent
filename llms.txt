@@ -69,8 +69,9 @@ MCP config:
 - `paladin migrate-experience <store_dir> --apply` — back up as .v1.bak then migrate in place
 - `paladin seed-examples --store ~/.paladin/capsules` — write 4 anti-hallucination seed capsules (idempotent, promoted via repo-verifier)
 - `paladin verify-fact --text "..." --source "..." [--source-file --source-ref --as-of] [--json]` — ground a fact claim against a supplied source; prints an evidence card; exit 1 if blocked, else 0. Grounding check, not truth judgement; no source => unverified.
+- `paladin verify-research --text "..." --sources-json '<json|file>' [--limit --as-of --json]` — retrieval-augmented grounding: feed sources (from tdoc_sources.py or any retriever) into an evidence card; exit 1 if blocked, else 0. Core is zero-dependency and injection-based; missing/empty sources => unverified, never fabricated.
 - `paladin verify-log --last 20 [--json]` — review the verification trace
-- `cd migration-kit && python -m pytest -q` — 205 passed (Python 3.12)
+- `cd migration-kit && python -m pytest -q` — 230 passed (Python 3.12)
 
 ## Docs
 

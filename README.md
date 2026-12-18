@@ -10,7 +10,7 @@
 Paladin 不是又一个 Agent，而是挂在 Claude Code / Cursor 等编码 Agent 前面的**零依赖门禁**（stdio MCP Server，JSON-RPC 2.0）：
 落在经验库里的是**经验胶囊（Schema v2）**，必须经另一个 Agent 独立复现才会从隔离区晋升为可用；生成的代码先过 AST 静态安检，重试前先过预算熔断。
 
-> 零第三方依赖（纯标准库）· Python ≥ 3.10 · Apache-2.0 · 205 passed pytest
+> 零第三方依赖（纯标准库）· Python ≥ 3.10 · Apache-2.0 · 230 passed pytest
 
 ## ⚡ 30 秒接入
 
@@ -93,7 +93,7 @@ MCP 工具需要模型主动调用；挂上宿主 Hook 后，Write / Edit / Mult
 
 ```bash
 # 测试（在 migration-kit 目录下运行）
-cd migration-kit && python -m pytest -q          # 205 passed
+cd migration-kit && python -m pytest -q          # 230 passed
 
 # CLI
 paladin --help
@@ -147,12 +147,20 @@ MCP 是 advisory，模型不一定会主动调 `verify_code`。`skills/paladin-a
   判 grounding 不判真伪，缺来源一律留白；裸 `fact` 仍无适配器（交证据是硬约束）。
   `evidence_card.render()` 把结果渲染成带来源/时间/边界的可注入上下文文本块——**判决可忽略，证据必须面对**。
   CLI：`paladin verify-fact --text "..." --source "..." [--source-ref --as-of]`（`--json`，证伪退出码 1）。
+- **检索增强核验（接腾讯文档）**：`research_claim(text, retriever)` 把「取来源」与「核验来源」解耦——
+  核心库零依赖、只认检索器协议（`retriever(query, limit) -> sources`），检索不到/异常一律 `unverified`，绝不伪造。
+  腾讯文档取数在 WorkBuddy 侧桥接脚本 `skills/paladin-anti-hallucination/scripts/tdoc_sources.py`
+  （调 `manage.search_file` + `get_content`，票据由宿主注入、参数须先 `tdoc_schema` 查过再传，不内嵌猜测）；
+  输出直接喂给 `paladin verify-research --text "..." --sources-json '<json>'` 出证据卡。
+  CI 用假检索器验证整条编排，不需要票据；未授权时桥接脚本输出 `sources: []` 并说明原因，不阻塞。
 
 ```bash
 python skills/paladin-anti-hallucination/scripts/verify_imports.py path/to/file.py --root .
 printf 'from paladin.entropy_budget import EntropyBudget\n' \
   | python skills/paladin-anti-hallucination/scripts/verify_imports.py - --root .
 paladin verify-log --last 20          # 回看这轮验了几次、抓到几次、哪些是修正后重验
+paladin verify-research --text "公司成立于 1999 年" \
+  --sources-json '{"sources":[{"text":"公司成立于 1999 年。","ref":"tdoc://A1"}]}'
 ```
 
 ## 📚 文档

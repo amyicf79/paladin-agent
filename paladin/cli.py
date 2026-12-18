@@ -103,6 +103,18 @@ def main(argv=None):
     fact_cmd.add_argument("--source-ref", default=None, help="来源出处（URL / 文档名）")
     fact_cmd.add_argument("--as-of", default=None, help="来源时间点")
     fact_cmd.add_argument("--json", action="store_true", dest="as_json", help="输出 JSON 而非证据卡")
+    research_cmd = sub.add_parser(
+        "verify-research",
+        help="检索增强核验：喂入来源 JSON（可由 tdoc_sources.py 产出）→ 证据卡",
+    )
+    research_cmd.add_argument("--text", required=True, help="待核验的事实断言")
+    research_cmd.add_argument(
+        "--sources-json", required=True,
+        help='来源 JSON：文件路径或内联字符串，形如 {"sources":[{"text":..,"ref":..}]}',
+    )
+    research_cmd.add_argument("--limit", type=int, default=3, help="最多使用几条来源")
+    research_cmd.add_argument("--as-of", default=None, help="来源时间点（覆盖来源自带 as_of）")
+    research_cmd.add_argument("--json", action="store_true", dest="as_json", help="输出 JSON 而非证据卡")
 
     args = parser.parse_args(argv)
     if args.command == "init":
@@ -157,6 +169,37 @@ def main(argv=None):
         if args.as_of:
             claim["as_of"] = args.as_of
         result = verify_claim(claim, root=Path.cwd())
+        if args.as_json:
+            print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+        else:
+            print(evidence_card.render(result))
+        return 0 if result.passed else 1
+    elif args.command == "verify-research":
+        from paladin.verification import research_claim, evidence_card
+
+        raw = args.sources_json
+        if not raw.startswith("{"):
+            try:
+                raw = Path(raw).expanduser().read_text(encoding="utf-8")
+            except OSError as e:
+                print(f"cannot read sources json: {e}", file=sys.stderr)
+                return 2
+        try:
+            sources = json.loads(raw)
+        except json.JSONDecodeError as e:
+            print(f"bad sources json: {e}", file=sys.stderr)
+            return 2
+        if isinstance(sources, dict):
+            sources = sources.get("sources", sources)
+
+        def _retriever(query, limit):
+            if isinstance(sources, list):
+                return sources[:limit]
+            return []
+
+        result = research_claim(
+            args.text, _retriever, root=Path.cwd(), limit=args.limit, as_of=args.as_of
+        )
         if args.as_json:
             print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
         else:
@@ -239,4 +282,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

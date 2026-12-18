@@ -7,11 +7,20 @@
 
 设计原则：宁可 unverified，不可把「查不到」误当「不存在」。
 """
-from .claim import ClaimStatus, verify_claim
+from .claim import ClaimStatus, ClaimResult, verify_claim
 from . import trace_log
 from . import evidence_card
+from .retrieval import RetrievedSource, research_claim
 
 # 导入 adapters 触发内置适配器注册（副作用即契约，见 docs/VERIFY_CLAIM_CONTRACT.md）
 from . import adapters as _adapters  # noqa: F401
 
-__all__ = ["ClaimStatus", "verify_claim", "trace_log", "evidence_card"]
+__all__ = [
+    "ClaimStatus",
+    "ClaimResult",
+    "verify_claim",
+    "trace_log",
+    "evidence_card",
+    "RetrievedSource",
+    "research_claim",
+]

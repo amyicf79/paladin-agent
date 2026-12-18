@@ -103,7 +103,8 @@ printf 'from pkg.mod import Thing\n' | python ~/.workbuddy/skills/paladin-anti-h
 - 发现不了：属性级（`obj.method`）、参数顺序、运行时语义、动态重导出、`*` 导入 / `__getattr__` / 二进制扩展 —— 这类返回 `unverified`，必须靠 `inspect` 或实跑测试。
 - **事实类（数值 / 日期）**：`source_grounded` 判「断言的数字/日期是否被给定来源支撑」，**不判真伪**。
   没交 `source_text` → `unverified`（交证据是硬约束）；裸 `fact` 无适配器；同上下文数字冲突 → `blocked`；搜不到一律留白。
-  **自动检索来源的适配器尚未实现**——来源得由你（或宿主工具）提供，别拿这句话当"已核实"。
+  检索取证据已接入：`research_claim(text, retriever)` 是注入式编排（核心库零依赖），来源由宿主检索器提供；
+  取不到来源 / 检索器报错一律留白，**绝不伪造来源**。别拿"查了"当"已核实"。
 - `verified` ≠ 行为正确，也 ≠ 事实为真：存在 ≠ 可用；来源支撑 ≠ 真实。要断言成立仍需测试 / 实跑 / 可信来源。
 
 ### 证据卡（判决可忽略，证据必须面对）
@@ -115,6 +116,25 @@ printf 'from pkg.mod import Thing\n' | python ~/.workbuddy/skills/paladin-anti-h
 paladin verify-fact --text "公司成立于 1999 年" --source "该公司成立于 1999 年" \
   --source-ref "report-42" --as-of 2026-12-18
 ```
+
+### 用腾讯文档取来源（先授权，先查 schema）
+
+需要事实来源时，走 `scripts/tdoc_sources.py`（腾讯文档个人版，票据由宿主注入）：
+
+```bash
+# 1) 先查真实参数，绝不凭记忆拼
+python tencentdocs.py tdoc_schema tencent-docs manage.search_file
+python tencentdocs.py tdoc_schema tencent-docs get_content
+# 2) 查过之后再传参取来源
+python skills/paladin-anti-hallucination/scripts/tdoc_sources.py --query "营收 30%" \
+  --search-args '{"query":"营收"}' --content-args-template '{"file_id":"{id}"}' > sources.json
+# 3) 来源喂给核验，出证据卡
+paladin verify-research --text "营收增长 30%" --sources-json sources.json
+```
+
+- 连接器未授权 / 无命中 → `sources.json` 里 `sources: []` 且 `error` 写明原因；此时**如实说未核实**，不要编来源。
+- 出处数字不进 `source_text`，避免污染数字原子判定；核验器已处理。
+- 这条链路不在 CI 里跑（CI 无票据）；CI 用假检索器验证编排。
 
 ## 真实反例（本轮踩过的坑）
 

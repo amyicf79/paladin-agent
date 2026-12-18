@@ -45,9 +45,18 @@ def _atoms(text: str) -> List[Dict[str, str]]:
     return out
 
 
+_PUNCT = re.compile(r"[^\w\u4e00-\u9fff]+", re.UNICODE)
+
+
 def _prefix_compatible(a: str, b: str) -> bool:
     """来源上下文比断言长或短都算兼容（'该公司成立于' 与 '公司成立于'），
-    但两个不同词（'增长' vs '下降'）不兼容——避免数字相同就误判 verified。"""
+    但实词不同（'增长' vs '下降'）不兼容——避免数字相同就误判 verified。
+
+    比较前剥离标点：多来源拼接的句间标点（',营收增长' vs '。营收增长'）
+    不应把同一语义上下文判成不兼容；剥离后 '营收增长' 两边一致即兼容。
+    """
+    a = _PUNCT.sub("", a)
+    b = _PUNCT.sub("", b)
     if not a or not b:
         return True  # 缺上下文时不靠它做判断
     return a.endswith(b) or b.endswith(a)
