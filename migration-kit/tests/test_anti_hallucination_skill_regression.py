@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import subprocess
 import sys
 from pathlib import Path
 from typing import List
@@ -162,3 +163,56 @@ def test_skill_cli_exit_codes(skill_script, monkeypatch, source, root, expected)
     """规程承诺的 0 / 1 / 2 退出码必须成立。"""
     monkeypatch.setattr(sys, "stdin", io.StringIO(source))
     assert skill_script.main(["-", "--root", str(root)]) == expected
+
+
+# --------------------------------------------------------------------------- #
+# bootstrap.py 一键接入：幂等 / 不破坏已有内容 / 装完自检真放行幻拦下
+# 这是"别人零人确认快速接入"的核心承诺，必须锁死。
+# --------------------------------------------------------------------------- #
+BOOTSTRAP = REPO_ROOT / "skills" / "paladin-anti-hallucination" / "bootstrap.py"
+
+
+def _run_bootstrap(soul: Path, skills: Path, *extra: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, str(BOOTSTRAP), "--soul", str(soul),
+         "--skills-dir", str(skills), *extra],
+        text=True, capture_output=True, encoding="utf-8",
+    )
+
+
+def test_bootstrap_installs_and_selfchecks(tmp_path):
+    """首次接入：脚本落地、SOUL.md 有反射段、自检真例放行幻例拦下。"""
+    soul = tmp_path / "SOUL.md"
+    skills = tmp_path / "skills"
+    soul.write_text("# 我的灵魂\n\n## Boundaries\n\n边界。\n", encoding="utf-8")
+    p = _run_bootstrap(soul, skills)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert (skills / "paladin-anti-hallucination" / "scripts" / "verify_imports.py").exists()
+    assert "证据反射（Paladin 内化）" in soul.read_text(encoding="utf-8")
+    assert "真例: exit=0" in p.stdout
+    assert "幻例: exit=1" in p.stdout
+
+
+def test_bootstrap_idempotent_and_preserves_existing(tmp_path):
+    """重跑幂等：SOUL.md 字节数不变、原有内容保留；只写一次反射段。"""
+    soul = tmp_path / "SOUL.md"
+    skills = tmp_path / "skills"
+    soul.write_text("# 我的灵魂\n\n原有内容不能丢。\n\n## Boundaries\n\n边界。\n", encoding="utf-8")
+    assert _run_bootstrap(soul, skills).returncode == 0
+    after_first = soul.read_bytes()
+    assert _run_bootstrap(soul, skills).returncode == 0
+    assert soul.read_bytes() == after_first  # 重跑不写一个字节
+    text = soul.read_text(encoding="utf-8")
+    assert "原有内容不能丢。" in text
+    assert text.count("## 证据反射（Paladin 内化）") == 1  # 只有一段
+
+
+def test_bootstrap_dry_run_does_not_write(tmp_path):
+    """--dry-run 只演示不写盘。"""
+    soul = tmp_path / "SOUL.md"
+    skills = tmp_path / "skills"
+    p = _run_bootstrap(soul, skills, "--dry-run")
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert "DRY RUN" in p.stdout
+    assert not soul.exists()
+    assert not skills.exists()
