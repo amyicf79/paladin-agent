@@ -216,13 +216,15 @@ python -m pytest -q           # 230 passed（8 冒烟 + 74 v2 + 1 CLI + 4 读取
 ### 覆盖范围（第一版，诚实边界）
 
 - **Write / write_file**：`.py` / `.pyw` 全文 AST 扫描。
-- **Edit / MultiEdit**：优先读取磁盘原文件并应用 `old_string -> new_string` 后扫描**完整新文件**；
-  文件缺失或 `old_string` 匹配失败时退回片段扫描——片段先尝试直接解析 / 包进函数体解析（不误杀缩进的局部编辑），
-  仍无法解析且命中高危正则（`os.system`、`subprocess.*`、`eval/exec/__import__` 等）才拦截。
-- **Bash / run_terminal_cmd**：仅提取内联 `python -c "..."` 与 `python - <<EOF ... EOF` 代码做 AST 扫描。
+- **Edit / MultiEdit**：只扫本次改动引入的片段（`new_string`），不扫全文件——避免把文件里既有的
+  合法代码（如 subprocess 跑测试/CI）一并误拦；片段先尝试直接解析 / 包进函数体解析（不误杀缩进的局部编辑），
+  仍无法解析且命中高危正则（`os.system`、`os.popen`、`eval/exec/__import__` 等）才拦截。
+- **Bash / Shell / run_terminal_cmd**：仅提取内联 `python -c "..."` 与 `python - <<EOF ... EOF` 代码做 AST 扫描
+  （Shell 是 Cursor 走 Claude Code 兼容通道时对 Claude 的 Bash 的映射名）。
 - **未覆盖**：shell 重定向写 `.py`（`echo ... > a.py`）、非 `.py` 文件（`.sh` / `.ipynb`）、`pip` / `npm` 等命令，
   以及不经过宿主的执行路径。已按 **Claude Code PreToolUse** 的 stdin JSON / exit-code 契约实现并测试；
-  其它宿主（Cursor 等）Hook 协议不同，需要薄适配层，未在本仓库验证。
+  **WorkBuddy 与 Cursor 都兼容该协议**——Cursor 走 `~/.claude/settings.json` 官方第三方导入通道（默认开启即生效），
+  同一套 `hook_entry.py` 零改动复用，无需薄适配层。
 - **`check_budget` 不在 Hook 内调用**：Hook 每次调用是无状态的（没有可靠的 attempt 历史），只做 `verify_code`；
   重复打转 / 预算熔断仍由 MCP 侧 `check_budget` 负责（后续可加 session 级状态文件再做联动）。
 
@@ -272,7 +274,8 @@ Bash 内联 `python -c` 与 heredoc、普通 Bash 不建 store、Fail-Open 与 `
 verdict / violations / fix_state`。三态与 `verify_claim` 对齐；`fix_state=after_fix` 由「同一 subject 上一条非通过」
 自动判定，形成 `blocked → 修正 → verified` 的可回看闭环。轨迹是旁路证据：写盘失败静默跳过，绝不改变门禁判定。
 `paladin verify-log --last 20 [--json]` 回看（汇总含 total/verified/unverified/blocked/after_fix）。
-WorkBuddy 无工具级 hook，所以「实时」不靠宿主强制，而靠 Skill 里的硬节拍——**落盘即验、验后即记、blocked 必闭环**。
+「实时」两条路：优先挂 PreToolUse 硬门禁（`bootstrap.py --hook --target workbuddy|cursor|all`，真无感），
+兜底靠 Skill 里的硬节拍——**落盘即验、验后即记、blocked 必闭环**。
 对应测试 `test_verify_trace.py`（13 条）覆盖落盘/三态/fix_state/旁路降级/双入口/CLI/副本一致。
 
 **诚实边界**：存在性核验只能发现「模块 / 顶层符号不存在」这类结构性幻觉，发现不了属性级（如 `exp.action`）和运行时语义错误；
