@@ -6,7 +6,7 @@ Repo: https://github.com/amyicf79/paladin-agent
 
 ## What it is
 
-Paladin is NOT another agent. It is a gate that sits in front of coding agents (Claude Code, Cursor, etc.) and is exposed as an MCP server with 5 tools:
+Paladin is NOT another agent. It is a gate that sits in front of coding agents (Claude Code, Cursor, etc.) and is exposed as an MCP server with 5 tools. It also ships a universal anti-hallucination Skill (v2) for WorkBuddy: any AI assertion (path, symbol, CLI subcommand, number, fact) must show evidence first, via `paladin.verification.verify_claim` with three states — verified / unverified (no evidence, no block) / blocked (explicit counter-evidence only). Contract: docs/VERIFY_CLAIM_CONTRACT.md. Built-in adapters: python_ast, repo_grep; pluggable.
 
 - `recall_experience(query, env{os_name, python_version})` -> matched, exact_env_match, capsules[], recommendation
 - `check_budget(task_id, action_type, attempt_count, [task_signature, risk_level, estimated_tokens, remaining_budget_tokens, last_error_signature])` -> decision, reason, entropy_score, suggested_model_tier, max_retries_left, store_health, metacognition
@@ -68,7 +68,7 @@ MCP config:
 - `paladin migrate-experience <store_dir>` — dry-run v1 -> v2 migration preview
 - `paladin migrate-experience <store_dir> --apply` — back up as .v1.bak then migrate in place
 - `paladin seed-examples --store ~/.paladin/capsules` — write 4 anti-hallucination seed capsules (idempotent, promoted via repo-verifier)
-- `cd migration-kit && python -m pytest -q` — 151 passed (Python 3.12)
+- `cd migration-kit && python -m pytest -q` — 169 passed (Python 3.12)
 
 ## Docs
 

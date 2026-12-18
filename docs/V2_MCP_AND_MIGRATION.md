@@ -4,7 +4,7 @@
 > `paladin/experience/capsule.py`、`store.py`、`migration.py`、`mcp_tools.py`，
 > 以及 `paladin/integrations/paladin_mcp_server.py`（stdio JSON-RPC 2.0 门禁 server，替换旧 v0.1）；
 > 离线迁移命令并入 `paladin migrate-experience <store_dir> [--apply]`。
-> 测试：`paladin-agent-repo/migration-kit/tests/` 共 **151 passed**（Python 3.12 / pytest，零第三方依赖）。
+> 测试：`paladin-agent-repo/migration-kit/tests/` 共 **169 passed**（Python 3.12 / pytest，零第三方依赖）。
 
 ---
 
@@ -133,7 +133,7 @@ paladin seed-examples --store ~/.paladin/capsules   # 写入 4 条防幻觉种�
 
 ```bash
 cd paladin-agent-repo/migration-kit
-python -m pytest -q           # 151 passed（8 冒烟 + 74 v2 + 1 CLI + 4 读取投影 + 4 写入 v2 + 15 check_budget 信号 + 15 PreToolUse Hook + 30 存在性核验/种子胶囊/最近邻建议/Skill 同源回归）
+python -m pytest -q           # 169 passed（8 冒烟 + 74 v2 + 1 CLI + 4 读取投影 + 4 写入 v2 + 15 check_budget 信号 + 15 PreToolUse Hook + 30 存在性核验/种子胶囊/最近邻建议/Skill 同源回归）
 ```
 
 ## 五、读取侧 v2 投影（与旧 `experience_store` 共存）

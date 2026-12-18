@@ -1,110 +1,123 @@
 ---
 name: paladin-anti-hallucination
-displayName: 防幻觉核验规程（先查证再写 API）
-description: 写代码 / 改仓库 / 引用 API 前，强制先 grep 真实定义与签名，再用 verify_code 或 verify_imports.py 做存在性核验，避免凭记忆编造模块路径、类名、字段名、函数签名、CLI 子命令。触发词：写代码、改仓库、引用 API、不确定签名、凭记忆、幻觉、verify_code、recall_experience、编造 API、模块不存在、路径不存在、函数签名、import 报错、代码生成、MCP 门禁、paladin、防幻觉。
-version: 1.0.0
+displayName: 防幻觉核验规程（先出示证据，再下断言）
+description: 任何 AI 断言（API 路径、类名、字段、签名、CLI 子命令、配置、数值、事实）输出前，强制先找证据并用 verify_claim 或对应核验器判定三态，避免凭记忆编造。触发词：写代码、改仓库、引用 API、不确定签名、凭记忆、幻觉、verify_claim、verify_code、recall_experience、编造 API、路径不存在、函数签名、代码生成、MCP 门禁、paladin、防幻觉、事实核查。
+version: 2.0.0
 agent_created: true
 ---
 
-# 防幻觉核验规程（WorkBuddy 侧）
+# 防幻觉核验规程（通用 WorkBuddy Skill）
 
-MCP 是 **advisory**：模型不主动调 `verify_code` / `recall_experience` 就等于没有门禁。
-本 Skill 用**流程约束**补上这一步：只要涉及「仓库里有什么 API / 路径 / 签名」，先给证据，再写代码。
+AI 会在「记不清」的地方自信编造：模块路径、类名、字段名、命令行参数、配置项、数字、日期、来源。
+MCP 是 **advisory**：模型不主动核验，门禁就等于没有。本 Skill 用**流程约束**补上这一步——
+**只要准备说「有 / 是 / 已实现 / 等于 X」，先出示证据，再下断言。**
 
 ## 触发条件（命中任意一条就用）
 
-- 要写/改 `.py`，或给出 `import`、`from ... import ...`、模块路径。
-- 要引用某个类名、函数名、字段名、方法签名、返回类型、CLI 子命令、测试数量。
-- 粘贴或采纳「草案 / 外部 AI 给的代码 / 凭印象的接口」。
-- 准备说「已实现 / 已通过 / 可以调用 / 在 xxx 文件里」之前。
+- 准备引用某个**存在性断言**：路径、模块、类、函数、字段、签名、CLI 子命令、配置项、测试数量。
+- 准备引用某个**事实断言**：数值、日期、版本号、来源、别人说过的话。
+- 粘贴或采纳「草案 / 外部 AI 给的代码 / 凭印象的接口 / 记忆里的数据」。
+- 准备说「已实现 / 已通过 / 可以调用 / 在 xxx 文件里 / 确实是 X」之前。
 
-## 三条铁律
+## 三条铁律（与语言、场景无关）
 
 1. **没有证据不写存在性断言**
-   路径、类、函数、签名、子命令，在说「有 / 已实现 / 可调用」前，必须有 `grep` / `ls` / `inspect` 输出或已跑通的测试作为证据。
-   草案、记忆、其它 AI 生成的代码一律先当**未核实假设**。
-2. **落盘 `.py` 改动前必须过存在性核验**
-   优先调 Paladin MCP `verify_code`；没挂 MCP 时跑本 Skill 的脚本。出现 `undefined_reference` 必须修掉，或明确降级为「未核实」，**不许沉默放行**。
+   说「有 / 已实现 / 可调用 / 是 X」前，必须有 `grep` / `ls` / `inspect` / 检索输出 / 已跑通的测试作为证据。
+   草案、记忆、其它 AI 生成的内容一律先当**未核实假设**。
+2. **落盘改动前必须过存在性核验**
+   优先用 `verify_claim`（通用）或 `verify_code`（Python 代码门禁）；没挂 MCP 时跑本 Skill 的零依赖脚本。
+   出现 `blocked` 必须修掉，或明确降级为「未核实」，**不许沉默放行**。
 3. **结论分层**
-   交付回复里区分「已验证（附 `file:line` 或命令输出）」与「未核实（推断/待确认）」。不确定就直说不确定，不许把猜测写成成立事实。
+   交付回复里区分「已验证（附 `file:line` / 命令输出 / 来源）」与「未核实（推断 / 待确认）」。
+   不确定就直说不确定，不许把猜测写成成立事实。
 
-## 操作步骤
+## 四步操作
 
-### 1. 先 grep 定义（不要先写代码）
+### 1. 先找证据，不要先下结论
 
+代码与仓库：
 ```bash
-git grep -n "class <Name>\|def <func>" -- "*.py"
-git grep -n "add_parser\|add_argument" -- paladin/cli.py      # CLI 子命令是否真的存在
-git grep -n "<symbol>" -- "*.py"                              # 字段名 / 常量名
+git grep -n "class <Name>\|def <func>" -- "*.py"        # 符号定义
+git grep -n "add_parser\|add_argument" -- paladin/cli.py # CLI 子命令
+git grep -n "<symbol>" -- "*.py"                         # 字段 / 常量
 ```
+事实与数值：给出可追溯来源（文档链接 / 数据库查询 / 工具输出），不接受「我记得」。
 
-找不到 → 结论就是「不存在」，不要换个名字接着猜；若确实需要新 API，先写实现再引用。
+找不到 → 结论是「未核实」或「明确不存在」，不要换个名字接着猜；需要新东西就先实现再引用。
 
 ### 2. 核对真实签名（必要时 import 看 inspect）
 
 ```bash
-PYTHONPATH=. python -c "import inspect, paladin.gating.entropy_budget as m; print(inspect.signature(m.EntropyBudget.__init__)); print(inspect.signature(m.EntropyBudget.compute_entropy))"
+PYTHONPATH=. python -c "import inspect, paladin.gating.entropy_budget as m; print(inspect.signature(m.EntropyBudget.compute_entropy))"
 ```
+`inspect` 看到的是导入后真实对象，比源码 grep 更能确认参数名与默认值；导入前确认无副作用。
 
-注意：`inspect` 看到的是「导入后真实对象」，比源码 grep 更能确认参数名与默认值；导入前确认不会触发副作用（配置加载 / 文件写入）。
+### 3. 落盘 / 交付前跑核验
 
-### 3. 落盘前跑存在性核验
-
-**方式 A（推荐，已挂 paladin-gate MCP）**：调用 `verify_code`
+**方式 A（推荐，已挂 paladin-gate MCP）**：调用 `verify_claim`，看三态
 
 ```json
 {
-  "code": "<完整新代码或片段>",
-  "file_path": "paladin/experience/foo.py",
-  "policy": {"check_references": true, "reference_roots": ["<仓库根目录>"]}
+  "claim": {"kind": "python_import", "module": "paladin.gating.entropy_budget", "symbol": "EntropyBudget"},
+  "source": "auto",
+  "root": "<仓库根目录>"
 }
 ```
+三态：`verified`（有证据成立）/ `unverified`（无证据，留白，**不拦**）/ `blocked`（有反证，唯一可拦）。
+完整契约见仓库 `docs/VERIFY_CLAIM_CONTRACT.md`。
 
-要求 `passed == true` 且 `violations == []`；若有 `undefined_reference`，按提示定位真实模块/符号后修正。
+Python 代码落盘前仍用 `verify_code`：要求 `passed == true` 且 `violations == []`；
+出现 `undefined_reference` 按最近邻建议修正后重跑。
 
 **方式 B（无 MCP 时的零依赖兜底）**：
 
 ```bash
-python ~/.workbuddy/skills/paladin-anti-hallucination/scripts/verify_imports.py path/to/changed.py --root .
-# 或直接从 stdin 检查代码片段：
+# Python 导入 / 符号存在性
+python ~/.workbuddy/skills/paladin-anti-hallucination/scripts/verify_imports.py path/to/file.py --root .
 printf 'from pkg.mod import Thing\n' | python ~/.workbuddy/skills/paladin-anti-hallucination/scripts/verify_imports.py - --root .
 ```
+退出码 `0` = 通过，`1` = 违规，`2` = 用法错误。报错附最近邻建议（`(did you mean: ...?)`），按建议修正后重跑。
 
-退出码 `0` = 通过，`1` = 有 `undefined_reference` 或语法错误，`2` = 用法错误。相对导入需要按文件路径检查（脚本传入文件即可解析，`--root` 指定包根）。
-
-报错末尾会附最近邻建议 `(did you mean: 'paladin.gating.entropy_budget'?)`（模块 / 符号两类，`difflib` 相似度，不扫描 stdlib）；按建议修正后**重跑**直到退出码 0。
-
-**方式 C（仓库自身就是 paladin-agent 时）**：`verify_imports.py` 与 `verify_code` 同源规则；修改完成后仍要跑对应 pytest 验证运行时行为。
+**方式 C（仓库自身就是 paladin-agent）**：改了核验规则要跑对应 pytest；回归测试锁定 `verify_imports.py` 与 `verify_code` 判定 + 文本一致。
 
 ### 4. 经验闭环（MCP 可用时顺带做）
 
 - 反复踩的坑 / 复杂修复前：`recall_experience(query=..., env={os_name, python_version})`。
 - 采纳胶囊并验证后：`report_outcome(capsule_id, outcome="success"|"failure", agent="<你的名字>")`。
-- 确认了新的「编造 API」事实：`record_experience(...)` 或直接用种子库 `paladin seed-examples --store ~/.paladin/capsules`（4 条本轮真实幻觉，幂等）。
+- 确认了新的「编造 API」事实：`record_experience(...)` 或 `paladin seed-examples --store ~/.paladin/capsules`（4 条真实幻觉，幂等）。
 - 胶囊默认 `quarantine`，需另一个 Agent 独立复现才晋升 `active`；不要伪造复现证据。
+
+## 门禁分级（别默认硬拦）
+
+| 级别 | 适用 | 动作 |
+|---|---|---|
+| advisory（默认） | 交付前自检、回复里的事实断言 | `unverified` 只标注「未核实」；`blocked` 提示修正 |
+| 软提示 | 数字、签名、事实类 | 给来源 + 置信度，不拦 |
+| 硬门禁（opt-in） | 落盘 `.py` 前、结构事实明确 | 仅 `blocked` 拦截；`unverified` 仍放行但需显式标注 |
+
+**通用 ≠ 全拦截。** 默认硬拦会把工作流卡死，用户会关掉它，等于没有门禁。
+
+## 核验边界（要诚实告知）
+
+- **只做静态结构核验**：模块不存在、顶层符号不存在、CLI 子命令未注册、仓库内路径不存在。
+- 发现不了：属性级（`obj.method`）、参数顺序、运行时语义、动态重导出、`*` 导入 / `__getattr__` / 二进制扩展 —— 这类返回 `unverified`，必须靠 `inspect` 或实跑测试。
+- 事实类（数值 / 日期 / 来源）：暂无核验适配器，一律 `unverified`；给来源，不硬判真假。
+- `verified` ≠ 行为正确：存在 ≠ 可用；测试通过 / 真实运行过才能说「已实现并验证」。
+- 事实检索适配器尚未实现；接外部检索后需在此更新边界说明。
 
 ## 真实反例（本轮踩过的坑）
 
 | 凭记忆写的（错） | 仓库真实（先 grep 才看到） |
 |---|---|
-| `from paladin.entropy_budget import EntropyBudget` | `from paladin.gating.entropy_budget import EntropyBudget`，入口 `compute_entropy() -> EntropyReport` |
-| `paladin.metacognition_gate.decide()` | `paladin.gating.metacognition_gate.MetacognitionGate.assess(task_signature, risk_level) -> GateDecision` |
-| `Experience.action` | `Experience` 字段里没有 `action`；`ExperienceStore` 是 dataclass，无自定义 `__init__` |
-| `paladin validate` 命令 | CLI 只有 `init / demo / optimize / run / migrate-experience` |
-
-对照：上面这些错在 `verify_code` 或 `verify_imports.py` 下都会以 `undefined_reference` 被拦下（模块不存在 / 无该符号）。
-
-## 核验边界（要诚实告知）
-
-- 只做**静态结构核验**：能发现「模块不存在」「模块顶层无此符号」；发现不了属性级（`obj.method` 不存在）、参数顺序错误、运行时语义错——这类必须靠 `inspect` 或实际跑测试。
-- 模块含 `*` 导入、`__getattr__`、二进制扩展、命名空间包时，符号检查会跳过（宁可漏报，不要误杀合法动态代码）。
-- 仅当确实要引入合法动态导入时，才允许 `policy.check_references=false`，并在回复里写明原因。
-- 存在性核验通过 ≠ 行为正确：测试通过 / 真实运行过才能说「已实现并验证」。
+| `from paladin.entropy_budget import EntropyBudget` | `from paladin.gating.entropy_budget import EntropyBudget`，入口 `compute_entropy()` |
+| `paladin.metacognition_gate.decide()` | `paladin.gating.metacognition_gate.MetacognitionGate.assess(task_signature, risk_level)` |
+| `Experience.action` | `Experience` 字段里没有 `action`；`ExperienceStore` 是 dataclass |
+| `paladin validate` 命令 | CLI 只有 `init / demo / optimize / run / migrate-experience / seed-examples` |
 
 ## 交付前自检清单
 
-- [ ] 本次新增/修改的 `.py` 已跑 `verify_code` 或 `verify_imports.py`，输出无 `undefined_reference`
-- [ ] 回复里引用的每个路径、类名、函数名/签名都有 `grep` / `inspect` / 测试输出作证据
-- [ ] 没有把草案、记忆或别人给的代码当成已验证事实
+- [ ] 本次新增/修改的 `.py` 已过 `verify_code` 或 `verify_imports.py`，无 `undefined_reference`
+- [ ] 回复里引用的每个路径 / 类 / 函数 / 签名 / 数字 / 来源都有 `grep` / `inspect` / 测试 / 检索输出作证据
+- [ ] 没有把草案、记忆或别人给的内容当成已验证事实
 - [ ] 未核实项已单独标注「未核实」；没有悄悄省略
 - [ ] 结论先于执行步骤；关键数字与实测结果来自真实命令输出
