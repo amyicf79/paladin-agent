@@ -86,6 +86,31 @@ def test_edit_reconstructs_file_and_blocks_dangerous_patch(tmp_path):
     assert ok_code == 0 and ok_err == ""
 
 
+def test_edit_does_not_flag_preexisting_subprocess(tmp_path):
+    # 文件里既有合法 subprocess（跑测试/CI），编辑改一行无关逻辑——
+    # Hook 只扫本次改动片段，不得把既有代码一并误拦。
+    target = tmp_path / "legit.py"
+    target.write_text(
+        "import subprocess\n\n"
+        "def run_tests():\n"
+        "    subprocess.run(['pytest', '-q'])\n"
+        "    return 1\n",
+        encoding="utf-8",
+    )
+    code, err = run_hook(tmp_path, edit_payload(
+        tmp_path, "legit.py", "return 1", "return 2",
+    ))
+    assert code == 0 and err == ""
+
+
+def test_edit_allows_legal_subprocess_command(tmp_path):
+    # 编辑引入合法 subprocess（跑测试）——字面量安全命令，不得误拦。
+    code, err = run_hook(tmp_path, edit_payload(
+        tmp_path, "new.py", "", "subprocess.run(['pytest', '-q'])\n",
+    ))
+    assert code == 0 and err == ""
+
+
 def test_multiedit_reconstructs_and_blocks(tmp_path):
     target = tmp_path / "m.py"
     target.write_text("a = 1\nb = 2\n", encoding="utf-8")

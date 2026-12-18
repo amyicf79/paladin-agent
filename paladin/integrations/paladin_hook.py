@@ -10,8 +10,9 @@
 
 覆盖范围（第一版）：
   * Write / write_file：.py 文件全文
-  * Edit / MultiEdit：优先把 old_string -> new_string 应用到磁盘文件后扫描完整新文件；
-    文件不可读/匹配失败时退回片段扫描（片段无法解析时只做高危模式兜底，不误杀局部编辑）
+  * Edit / MultiEdit：只扫本次改动引入的片段（new_string），不扫全文件——
+    避免把文件里既有的合法代码（如 subprocess 跑测试/CI）一并误拦；
+    片段无法解析时做高危模式兜底（不误杀局部编辑）
   * Bash / run_terminal_cmd：仅提取内联 `python -c "..."` 与 `python - <<EOF` 代码做 AST 扫描
 
 已知未覆盖（诚实边界）：shell 重定向写 .py、非 .py 文件里的代码、pip/npm 等命令、
@@ -36,9 +37,11 @@ DEFAULT_STORE = "~/.paladin/capsules"
 TARGET_TOOLS = {"Write", "Edit", "MultiEdit", "Bash", "write_file", "run_terminal_cmd"}
 _PY_SUFFIXES = (".py", ".pyw")
 
-# 仅在 Edit 片段无法解析为 Python 时使用的高危模式兜底（避免局部编辑被误杀）
+# 仅在 Edit 片段无法解析为 Python 时使用的高危模式兜底（避免局部编辑被误杀）。
+# 只拦「几乎总是危险」的模式；subprocess 需要看参数才能判断，正则无法精确判定，
+# 交给可解析片段走 verify_code 的 AST 检查，这里不拦（否则合法 subprocess 全被误杀）。
 _HIGH_RISK_RE = re.compile(
-    r"(os\.system\s*\(|os\.popen\s*\(|subprocess\.\w+\s*\(|"
+    r"(os\.system\s*\(|os\.popen\s*\(|"
     r"eval\s*\(|exec\s*\(|__import__\s*\(|getattr\s*\([^)]*\b(?:system|popen)\b)"
 )
 
@@ -76,31 +79,6 @@ def _prepare_snippet(code: str) -> Optional[str]:
 def _fallback_pattern_violations(code: str) -> List[str]:
     hits = sorted(set(m.group(1).strip() for m in _HIGH_RISK_RE.finditer(code)))
     return [f"unparseable snippet contains high-risk pattern: {h}" for h in hits]
-
-
-def _apply_edits_to_disk(path: str, edits: List[Any], cwd: str) -> Optional[str]:
-    full = Path(path)
-    if not full.is_absolute():
-        full = Path(cwd) / full
-    try:
-        base = full.read_text(encoding="utf-8")
-    except OSError:
-        return None
-    for ed in edits:
-        if not isinstance(ed, dict):
-            return None
-        old, new = ed.get("old_string"), ed.get("new_string")
-        if not isinstance(old, str) or not isinstance(new, str):
-            return None
-        if old == "":
-            base = base + new
-        elif old not in base:
-            return None
-        elif ed.get("replace_all"):
-            base = base.replace(old, new)
-        else:
-            base = base.replace(old, new, 1)
-    return base
 
 
 def _extract_python_commands(command: str) -> List[str]:
@@ -153,10 +131,8 @@ def _collect_targets(
                 edits = []
         else:
             edits = [tool_input]
-        full_new = _apply_edits_to_disk(path, edits, cwd)
-        if full_new is not None:
-            targets.append((path, full_new))
-            return targets, pre_violations
+        # 只扫本次改动引入的片段，不扫全文件：Hook 拦的是「这次改动」，
+        # 扫全文件会把既有合法代码（如 subprocess 跑测试/CI）一并误拦。
         for idx, ed in enumerate(edits):
             if not isinstance(ed, dict):
                 continue
