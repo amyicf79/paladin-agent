@@ -9,7 +9,7 @@ Repo: https://github.com/amyicf79/paladin-agent
 Paladin is NOT another agent. It is a gate that sits in front of coding agents (Claude Code, Cursor, etc.) and is exposed as an MCP server with 5 tools:
 
 - `recall_experience(query, env{os_name, python_version})` -> matched, exact_env_match, capsules[], recommendation
-- `check_budget(task_id, action_type, attempt_count)` -> decision, reason, entropy_score, suggested_model_tier, max_retries_left
+- `check_budget(task_id, action_type, attempt_count, [task_signature, risk_level, estimated_tokens, remaining_budget_tokens, last_error_signature])` -> decision, reason, entropy_score, suggested_model_tier, max_retries_left, store_health, metacognition
 - `verify_code(code | file_path)` -> passed, sandbox_policy_passed, violations[], evidence{}
 - `record_experience(trigger_pattern, solution_summary, solution_steps, env, source_agent)` -> capsule_id, status, initial_reputation, env_fingerprint
 - `report_outcome(capsule_id, outcome, agent)` -> previous_status, new_status, new_reputation_score, action_taken
@@ -20,7 +20,7 @@ Closed loop: recall_experience -> check_budget -> verify_code -> record_experien
 
 - Advisory gate: tools must be invoked by the model; no hard enforcement hook yet.
 - `verify_code` is AST static analysis (catches aliases and getattr bypasses), NOT an isolated sandbox.
-- `check_budget` is a v2-lite heuristic, not wired into entropy_budget.py / metacognition_gate.py yet.
+- `check_budget` layers real MetacognitionGate.assess() (when task_signature is passed) and EntropyBudget.compute_entropy() (store_health) on top of deterministic budget/loop rules; on module error it degrades to the heuristic and reports `degraded`.
 
 ## Schema v2 Experience Capsule
 
@@ -57,7 +57,7 @@ MCP config:
 - `paladin run "<prompt>" --mock` — run a task with mock backend (no API key needed)
 - `paladin migrate-experience <store_dir>` — dry-run v1 -> v2 migration preview
 - `paladin migrate-experience <store_dir> --apply` — back up as .v1.bak then migrate in place
-- `cd migration-kit && python -m pytest -q` — 91 passed (Python 3.12)
+- `cd migration-kit && python -m pytest -q` — 106 passed (Python 3.12)
 
 ## Docs
 

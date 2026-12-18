@@ -4,7 +4,7 @@
 > `paladin/experience/capsule.py`、`store.py`、`migration.py`、`mcp_tools.py`，
 > 以及 `paladin/integrations/paladin_mcp_server.py`（stdio JSON-RPC 2.0 门禁 server，替换旧 v0.1）；
 > 离线迁移命令并入 `paladin migrate-experience <store_dir> [--apply]`。
-> 测试：`paladin-agent-repo/migration-kit/tests/` 共 **91 passed**（Python 3.12 / pytest，零第三方依赖）。
+> 测试：`paladin-agent-repo/migration-kit/tests/` 共 **106 passed**（Python 3.12 / pytest，零第三方依赖）。
 
 ---
 
@@ -15,7 +15,7 @@
 | 工具 | 何时调 | 必填入参 | 关键出参 |
 |---|---|---|---|
 | `recall_experience` | 遇错 / 复杂任务开局 | `query`, `env{os_name, python_version}` | `matched`, `exact_env_match`, `capsules[]`, `recommendation` |
-| `check_budget` | 重试前 / 调贵模型前 | `task_id`, `action_type`, `attempt_count` | `decision`, `reason`, `entropy_score`, `suggested_model_tier`, `max_retries_left` |
+| `check_budget` | 重试前 / 调贵模型前 | `task_id`, `action_type`, `attempt_count`（可选 `task_signature`, `risk_level`） | `decision`, `reason`, `entropy_score`, `suggested_model_tier`, `max_retries_left`, `store_health`, `metacognition`（传 `task_signature` 时） |
 | `verify_code` | 执行生成代码前 | `code` 或 `file_path` | `passed`, `sandbox_policy_passed`, `violations[]`, `evidence{}` |
 | `record_experience` | 解决新问题且验证通过后 | `trigger_pattern`, `solution_summary`, `solution_steps`, `env`, `source_agent` | `capsule_id`, `status`, `initial_reputation`, `env_fingerprint` |
 | `report_outcome` | 采纳胶囊后（无论成败） | `capsule_id`, `outcome`, `agent` | `previous_status`, `new_status`, `new_reputation_score`, `action_taken` |
@@ -28,7 +28,9 @@
 4. **`verify_code` 的 `check_command` 需要 `policy.allow_subprocess=true`**，否则直接记为 violation；命令用 `shlex` 拆分（Windows 用 `posix=False` 保反斜杠）。安全红线不靠默认放行。
 5. **`recall_experience` 的 `recommendation` 阈值**：精确环境匹配且 top1 score ≥ 0.5 → `use_capsule`；环境降级或分数偏低 → `verify_before_use`；无命中 → `no_match`。poisoned / deprecated 永不返回，quarantine 默认不返回。
 
-### `check_budget` 决策矩阵（v2-lite 启发式）
+### `check_budget` 决策矩阵（确定性规则 + 核心模块信号）
+
+确定性预算/循环规则始终第一优先级（`entropy_score` 仍为单任务启发式）：
 
 | 条件（按优先级） | decision | tier |
 |---|---|---|
@@ -39,7 +41,26 @@
 | 预估 > 剩余预算一半 / attempt≥3 | `downgrade` | `small` |
 | 其他 | `allow` | `standard`（explore → `reasoning`） |
 
-> 诚实标注：现有 `entropy_budget.py` 是批量指标（compute_entropy/dissipation），`metacognition_gate.py` 是 `assess(task_signature)` 单点评估，都不是在线按次门控。当前 `check_budget` 是 v2-lite 自包含实现，后续再替换为两者联合决策。
+在其之上接入两个真实核心模块（`paladin/gating/budget_bridge.py`，只读信号 + 异常兜底）：
+
+- **MetacognitionGate（任务级）**：传 `task_signature`（可选 `risk_level=low|normal|high`）时调用
+  `MetacognitionGate(audit_enabled=False, store_path=<capsule store>).assess(...)`，结果挂在
+  `metacognition{allow, confidence, zone, recommended_path, reason}`。当门控否决（如缺失区 / 置信度不足）
+  且 `attempt_count >= 2`、`action_type ∈ {retry, llm_call, tool_exec}`、原决策为 `allow`/`downgrade` 时，
+  升级为 `recall_first`（tier `none`）——先召回经验再决定是否继续花预算；预算耗尽 / 连续同错 / 超上限等硬熔断仍优先。
+- **EntropyBudget（库级）**：调用 `EntropyBudget(<capsule store>).compute_entropy()`，结果挂在
+  `store_health{total_experiences, entropy_score, diversity_score, redundancy_score, coverage_score,
+  decay_count, expansion_suggestions}`。库健康度按统一投影统计，纳入 QUARANTINE / DEPRECATED、排除 POISONED；
+  覆盖率与熵基于可召回（ACTIVE）索引，因此新写入未晋升时 `entropy_score=0` 属预期。
+- **缓存**：门控信号按 (store, task_signature, risk_level) 缓存 15s，库健康度按 store 缓存 30s（目录 mtime 变化即失效），`cached` 字段标识是否命中。
+- **兜底**：任一模块抛错 → 对应信号 `{"available": false, "error": ...}`，`degraded` 列出降级原因，
+  决策自动退回纯确定性规则，不阻断门禁调用。
+- **入参严格校验**：`attempt_count` 非整数 / bool / <1、`estimated_tokens` 或 `remaining_budget_tokens` 为负、
+  `risk_level` 非法、`task_signature` 非字符串均直接返回 `{"error": ...}`。
+
+> 诚实标注：`MetacognitionGate.assess()` 与 `EntropyBudget.compute_entropy()` 都不是在线按次门控——
+> 前者是单点任务评估，后者是批量库指标；`check_budget` 把它们作为信号源叠加在确定性规则上，
+> 并已改为独立检索引擎实例（不共用全局单例，避免多经验库串索引）。`check_budget` 自身仍不产生真实 token 扣费记录。
 
 ---
 
@@ -111,7 +132,7 @@ paladin migrate-experience <store_dir> --apply
 
 ```bash
 cd paladin-agent-repo/migration-kit
-python -m pytest -q           # 91 passed（8 冒烟 + 74 v2 + 1 CLI + 4 读取投影 + 4 写入 v2）
+python -m pytest -q           # 106 passed（8 冒烟 + 74 v2 + 1 CLI + 4 读取投影 + 4 写入 v2 + 15 check_budget 信号）
 ```
 
 ## 五、读取侧 v2 投影（与旧 `experience_store` 共存）

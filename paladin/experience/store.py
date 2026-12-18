@@ -145,6 +145,10 @@ def project_capsule_for_search(capsule: ExperienceCapsule) -> Dict[str, Any]:
     tool_name = (
         extra.get("v1_tool_name") or extra.get("tool_name") or legacy.get("tool_name", "")
     )
+    if not tool_name:
+        # MCP 写入的 v2 胶囊没有 tool_name 字段：退回 trigger_pattern 作为可读标签，
+        # 避免投影后 tool_name 为空导致检索展示 / 库健康度统计退化成同一个 "" 工具。
+        tool_name = (capsule.trigger_pattern or "")[:60]
     error_type = (
         extra.get("error_type") or extra.get("v1_error_type") or legacy.get("error_type", "")
     )

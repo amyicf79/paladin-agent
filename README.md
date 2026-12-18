@@ -10,7 +10,7 @@
 Paladin 不是又一个 Agent，而是挂在 Claude Code / Cursor 等编码 Agent 前面的**零依赖门禁**（stdio MCP Server，JSON-RPC 2.0）：
 落在经验库里的是**经验胶囊（Schema v2）**，必须经另一个 Agent 独立复现才会从隔离区晋升为可用；生成的代码先过 AST 静态安检，重试前先过预算熔断。
 
-> 零第三方依赖（纯标准库）· Python ≥ 3.10 · Apache-2.0 · 91 passed pytest
+> 零第三方依赖（纯标准库）· Python ≥ 3.10 · Apache-2.0 · 106 passed pytest
 
 ## ⚡ 30 秒接入
 
@@ -42,7 +42,7 @@ pip install -e .
 | 工具 | 何时调 | 关键出参 |
 |---|---|---|
 | `recall_experience` | 遇错 / 复杂任务开局 | `matched`, `exact_env_match`, `capsules[]`, `recommendation` |
-| `check_budget` | 重试前 / 调贵模型前 | `decision`, `reason`, `entropy_score`, `suggested_model_tier`, `max_retries_left` |
+| `check_budget` | 重试前 / 调贵模型前 | `decision`, `reason`, `entropy_score`, `suggested_model_tier`, `max_retries_left`, `store_health`, `metacognition` |
 | `verify_code` | 执行生成代码前 | `passed`, `sandbox_policy_passed`, `violations[]`, `evidence{}` |
 | `record_experience` | 解决新问题且验证通过后 | `capsule_id`, `status`, `initial_reputation`, `env_fingerprint` |
 | `report_outcome` | 采纳胶囊后（无论成败） | `previous_status`, `new_status`, `new_reputation_score`, `action_taken` |
@@ -57,14 +57,15 @@ pip install -e .
   设 `PALADIN_WRITE_SCHEMA=v1` 可秒级回退旧格式。
 - **AST 安检**：别名追踪（`import os as o` / `from os import system`）与 `getattr` 绕过都会被拦截。
 
-> 当前为 **advisory 门禁**：工具需要模型主动调用；`verify_code` 是 AST 静态安检而非隔离沙箱，
-> `check_budget` 为 v2-lite 启发式。强制拦截（代理 / hook）与真实预算门控在后续阶段接入。
+> 当前为 **advisory 门禁**：工具需要模型主动调用；`verify_code` 是 AST 静态安检而非隔离沙箱；
+> `check_budget` 由确定性预算/循环规则 + 真实 `MetacognitionGate`（可选 `task_signature`）与 `EntropyBudget` 库健康信号驱动，核心模块异常时自动回退纯启发式。
+> 强制拦截（代理 / hook）在后续阶段接入。
 
 ## 🧪 验证与命令行
 
 ```bash
 # 测试（在 migration-kit 目录下运行）
-cd migration-kit && python -m pytest -q          # 91 passed
+cd migration-kit && python -m pytest -q          # 106 passed
 
 # CLI
 paladin --help

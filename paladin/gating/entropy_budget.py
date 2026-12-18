@@ -206,16 +206,15 @@ class EntropyBudget:
         return actions
     
     def _ensure_initialized(self):
-        """确保引擎已初始化"""
+        """确保引擎已初始化（独立实例，避免与其他组件的全局单例串库）"""
         if self._engine is None:
-            self._engine = get_engine()
+            self._engine = SemanticSearch()
             self._engine.build_index(self.store_path)
         if self._graph is None:
-            self._graph = get_graph()
-            if not self._graph._built:
-                self._graph.build(self.store_path)
+            self._graph = ExperienceGraph()
+            self._graph.build(self.store_path)
         if self._classifier is None:
-            self._classifier = get_classifier()
+            self._classifier = CognitiveZoneClassifier()
     
 
     def _get_quarantine_path(self) -> Path:
@@ -257,22 +256,24 @@ class EntropyBudget:
         return {"total": len(entries), "entries": entries[-20:]}
 
     def _load_experiences(self) -> List[dict]:
-        """加载经验库"""
+        """加载经验库（经统一读取投影：v1 原样，v2 胶囊投影为 v1 字段形状）。
+
+        统计库健康度时纳入 QUARANTINE / DEPRECATED，排除 POISONED（毒经验不算覆盖）。
+        """
         store_dir = self.store_path
         if not os.path.isdir(store_dir):
             return []
-        experiences = []
-        for f in sorted(os.listdir(store_dir)):
-            if not f.endswith('.json') or f == 'index.json':
-                continue
-            fp = os.path.join(store_dir, f)
-            try:
-                with open(fp, 'r', encoding='utf-8') as fh:
-                    data = json.load(fh)
-                experiences.append(data)
-            except (json.JSONDecodeError, IOError):
-                continue
-        return experiences
+        from paladin.experience.store import iter_projected_records
+
+        return [
+            rec
+            for _, rec in iter_projected_records(
+                store_dir,
+                include_quarantine=True,
+                include_poisoned=False,
+                include_deprecated=True,
+            )
+        ]
     
     def _estimate_coverage(self, experiences: List[dict], tools: set) -> float:
         """估算经验库覆盖度"""
@@ -296,7 +297,10 @@ class EntropyBudget:
             ts_str = e.get('timestamp', '')
             if ts_str:
                 try:
-                    ts = datetime.fromisoformat(ts_str)
+                    # 兼容带时区的 ISO 时间（v2 胶囊用 UTC +00:00）与 Python 3.10 的 "Z" 后缀
+                    ts = datetime.fromisoformat(str(ts_str).replace("Z", "+00:00"))
+                    if ts.tzinfo is not None:
+                        ts = ts.astimezone().replace(tzinfo=None)
                     if ts < cutoff:
                         decay_count += 1
                 except (ValueError, TypeError):

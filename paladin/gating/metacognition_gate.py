@@ -50,8 +50,10 @@ class MetacognitionGate:
     逆向推演：不问"我有什么经验"，而问"这个任务需要什么置信度"
     """
     
-    def __init__(self, audit_enabled: bool = True):
+    def __init__(self, audit_enabled: bool = True, store_path: Optional[str] = None):
         self.audit_enabled = audit_enabled
+        # 可指向任意经验库目录（默认沿用旧路径）；供 MCP 门禁按 capsule store 评估
+        self.store_path = str(store_path) if store_path else str(AUDIT_DIR.parent / "experience_store")
         self._classifier: Optional[CognitiveZoneClassifier] = None
         self._recommender: Optional[DualPathRecommender] = None
         self._engine: Optional[SemanticSearch] = None
@@ -94,20 +96,23 @@ class MetacognitionGate:
     
     def _get_zone(self, task: str) -> str:
         """获取认知分区"""
+        if self._engine is None:
+            self._engine = SemanticSearch()
         if self._classifier is None:
-            self._classifier = get_classifier()
-        store_path = str(AUDIT_DIR.parent / "experience_store")
-        result = self._classifier.classify(task, store_path)
+            self._classifier = CognitiveZoneClassifier()
+        # 分区器复用本实例的独立检索引擎，避免全局单例把不同经验库的索引串在一起
+        self._classifier._engine = self._engine
+        result = self._classifier.classify(task, self.store_path)
         return result.zone
     
     def _aggregate_signals(self, task: str, code_context: str) -> dict:
         """聚合多维度信号"""
         if self._recommender is None:
-            self._recommender = get_recommender()
+            self._recommender = DualPathRecommender()
         if self._engine is None:
-            self._engine = get_engine()
+            self._engine = SemanticSearch()
         
-        store_path = str(AUDIT_DIR.parent / "experience_store")
+        store_path = self.store_path
         self._recommender.build(store_path)
         
         # 覆盖度

@@ -32,6 +32,7 @@ from .capsule import (
     normalize_error_signature,
 )
 from .store import CapsuleStore
+from paladin.gating.budget_bridge import metacognition_signal, store_health_signal
 
 SANDBOX_VERSION = "paladin-sandbox/2.0"
 
@@ -76,7 +77,7 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "check_budget",
-        "description": "预算与元认知门控。判断当前是在收敛还是发散死循环，返回 allow / downgrade / recall_first / halt。",
+        "description": "预算与元认知门控。判断当前是在收敛还是发散死循环，返回 allow / downgrade / recall_first / halt；传 task_signature 时接入真实 MetacognitionGate.assess()，并附带 EntropyBudget 经验库健康度 store_health。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -86,6 +87,8 @@ TOOLS: List[Dict[str, Any]] = [
                 "estimated_tokens": {"type": "integer", "minimum": 0},
                 "last_error_signature": {"type": "string", "description": "上次失败的错误签名，用于检测原地打转"},
                 "remaining_budget_tokens": {"type": "integer", "minimum": 0},
+                "task_signature": {"type": "string", "description": "任务/动作意图描述（可选；传入后调用 MetacognitionGate.assess() 评估认知分区与置信度）"},
+                "risk_level": {"type": "string", "enum": ["low", "normal", "high"], "default": "normal", "description": "任务风险等级，决定元认知门控所需置信度阈值"},
             },
             "required": ["task_id", "action_type", "attempt_count"],
         },
@@ -343,11 +346,39 @@ class PaladinTools:
         action = str(args.get("action_type", "")).strip()
         if not task_id or action not in ("llm_call", "retry", "tool_exec", "explore"):
             return {"error": "task_id and valid action_type are required"}
-        attempt = int(args.get("attempt_count", 1))
-        if attempt < 1:
-            return {"error": "attempt_count must be >= 1"}
-        est = int(args.get("estimated_tokens", 0))
-        remaining = args.get("remaining_budget_tokens")
+
+        # 严格入参校验：拒绝 bool / 非整数 / 负数 / 非法风险等级
+        def _int_arg(name: str, default: Any, minimum: Optional[int] = None) -> Optional[int]:
+            raw = args.get(name, default)
+            if isinstance(raw, bool):
+                return None
+            try:
+                val = int(raw)
+            except (TypeError, ValueError):
+                return None
+            if minimum is not None and val < minimum:
+                return None
+            return val
+
+        attempt = _int_arg("attempt_count", 1, minimum=1)
+        if attempt is None:
+            return {"error": "attempt_count must be an integer >= 1"}
+        est = _int_arg("estimated_tokens", 0, minimum=0)
+        if est is None:
+            return {"error": "estimated_tokens must be an integer >= 0"}
+        remaining = None
+        if args.get("remaining_budget_tokens") is not None:
+            remaining = _int_arg("remaining_budget_tokens", 0, minimum=0)
+            if remaining is None:
+                return {"error": "remaining_budget_tokens must be an integer >= 0"}
+
+        risk_level = str(args.get("risk_level", "normal") or "normal").strip().lower()
+        if risk_level not in ("low", "normal", "high"):
+            return {"error": "risk_level must be one of low | normal | high"}
+        raw_signature = args.get("task_signature", "")
+        if raw_signature is not None and not isinstance(raw_signature, str):
+            return {"error": "task_signature must be a string"}
+        task_signature = (raw_signature or "").strip()[:500]
         sig = str(args.get("last_error_signature", ""))
 
         hist = self._tasks.setdefault(task_id, [])
@@ -365,7 +396,6 @@ class PaladinTools:
         entropy = round(min(1.0, 0.15 + 0.2 * streak + 0.06 * attempt + (0.1 if est > 0 else 0.0)), 3)
         budget_left = None
         if remaining is not None:
-            remaining = int(remaining)
             budget_left = max(0, remaining - est)
 
         if remaining is not None and est > remaining:
@@ -383,15 +413,51 @@ class PaladinTools:
         else:
             decision, reason, tier = "allow", "预算与尝试次数在正常范围。", ("reasoning" if action == "explore" else "standard")
 
-        return {
+        # -- 核心模块信号：MetacognitionGate（任务级）+ EntropyBudget（库级） -- #
+        degraded: List[str] = []
+        gate_signal: Optional[Dict[str, Any]] = None
+        if task_signature:
+            gate_signal = metacognition_signal(str(self.store.path), task_signature, risk_level)
+            if not gate_signal.get("available"):
+                degraded.append("metacognition_gate: " + str(gate_signal.get("error", "unavailable")))
+        store_health = store_health_signal(str(self.store.path))
+        if not store_health.get("available"):
+            degraded.append("entropy_budget: " + str(store_health.get("error", "unavailable")))
+
+        # 元认知门控否决（如缺失区且覆盖不足）且已进入第 2 次尝试：
+        # 把 allow/downgrade 升级为 recall_first —— 先召回经验，再决定是否继续花预算。
+        # 预算耗尽 / 连续同错 / 超上限等硬熔断仍优先。
+        if (
+            gate_signal
+            and gate_signal.get("available")
+            and not gate_signal.get("allow")
+            and attempt >= 2
+            and action in ("retry", "llm_call", "tool_exec")
+            and decision in ("allow", "downgrade")
+        ):
+            decision = "recall_first"
+            reason = (
+                f"元认知门控置信度不足（zone={gate_signal.get('zone')}，"
+                f"confidence={gate_signal.get('confidence')}，risk={risk_level}）"
+                "→ 先 recall_experience 再决定是否继续。"
+            )
+            tier = "none"
+
+        payload: Dict[str, Any] = {
             "decision": decision,
             "reason": reason,
             "entropy_score": entropy,
             "suggested_model_tier": tier,
             "max_retries_left": max(0, self.max_retries - attempt),
             "budget_left_tokens": budget_left,
+            "store_health": store_health,
             "audit_id": _audit_id("gate", [task_id, action, attempt, sig, decision]),
         }
+        if gate_signal is not None:
+            payload["metacognition"] = gate_signal
+        if degraded:
+            payload["degraded"] = degraded
+        return payload
 
     # -- 3) verify_code ---------------------------------------------------- #
     def verify_code(self, args: Dict[str, Any]) -> Dict[str, Any]:
