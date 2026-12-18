@@ -1,7 +1,10 @@
-"""内置适配器：python_ast（复用 verify_code 的核验规则）与 repo_grep。
+"""内置适配器：python_ast（复用 verify_code 的核验规则）、repo_grep、source_grounding。
 
 适配器只回答一个问题：关于这条断言，库房里有没有明确证据或反证？
 拿不准就返回 UNVERIFIED，绝不因为「没搜到」就判 BLOCKED。
+
+事实类用 source_grounded：调用方必须交出 source_text 才可能 verified；
+`fact` kind 故意不注册，保持「无来源即留白」的既有契约。
 """
 from __future__ import annotations
 
@@ -18,6 +21,7 @@ from ..experience.mcp_tools import (
     _reference_roots,
 )
 from .claim import AdapterResult, ClaimStatus, register_adapter
+from .fact_grounding import grounding_adapter
 
 _SKIP_DIRS = {
     ".git", ".hg", ".svn", ".venv", "venv", "env", "node_modules", "__pycache__",
@@ -249,4 +253,8 @@ register_adapter(
 )
 register_adapter(
     "repo_grep", repo_grep_adapter, ["cli_subcommand", "path_exists", "symbol_exists"]
+)
+# 事实类：只有显式带来源的 source_grounded 才分派；裸 fact 仍无适配器（保持留白契约）
+register_adapter(
+    "source_grounding", grounding_adapter, ["source_grounded"]
 )

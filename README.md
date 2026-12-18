@@ -10,7 +10,7 @@
 Paladin 不是又一个 Agent，而是挂在 Claude Code / Cursor 等编码 Agent 前面的**零依赖门禁**（stdio MCP Server，JSON-RPC 2.0）：
 落在经验库里的是**经验胶囊（Schema v2）**，必须经另一个 Agent 独立复现才会从隔离区晋升为可用；生成的代码先过 AST 静态安检，重试前先过预算熔断。
 
-> 零第三方依赖（纯标准库）· Python ≥ 3.10 · Apache-2.0 · 182 passed pytest
+> 零第三方依赖（纯标准库）· Python ≥ 3.10 · Apache-2.0 · 205 passed pytest
 
 ## ⚡ 30 秒接入
 
@@ -93,7 +93,7 @@ MCP 工具需要模型主动调用；挂上宿主 Hook 后，Write / Edit / Mult
 
 ```bash
 # 测试（在 migration-kit 目录下运行）
-cd migration-kit && python -m pytest -q          # 182 passed
+cd migration-kit && python -m pytest -q          # 205 passed
 
 # CLI
 paladin --help
@@ -131,7 +131,7 @@ python3 benchmarks/simulation_benchmark.py       # 仿真 / 基准测试
 
 ### 通用防幻觉 Skill（随仓库分发）
 
-MCP 是 advisory，模型不一定会主动调 `verify_code`。`skills/paladin-anti-hallucination/`（v2）把纪律从「Python 代码」推广到**任意 AI 断言**：路径、符号、CLI 子命令、配置项、数值、事实——先出示证据，再下断言。入口是 `paladin.verification.verify_claim`（三态 `verified / unverified / blocked`，只认明确反证，缺证据一律留白不拦），契约见 [docs/VERIFY_CLAIM_CONTRACT.md](docs/VERIFY_CLAIM_CONTRACT.md)。内置 `python_ast` 与 `repo_grep` 两个适配器，可插拔扩展；`verify_imports.py` 仍是零依赖兜底：
+MCP 是 advisory，模型不一定会主动调 `verify_code`。`skills/paladin-anti-hallucination/`（v2）把纪律从「Python 代码」推广到**任意 AI 断言**：路径、符号、CLI 子命令、配置项、数值、事实——先出示证据，再下断言。入口是 `paladin.verification.verify_claim`（三态 `verified / unverified / blocked`，只认明确反证，缺证据一律留白不拦），契约见 [docs/VERIFY_CLAIM_CONTRACT.md](docs/VERIFY_CLAIM_CONTRACT.md)。内置 `python_ast`、`repo_grep`、`source_grounding` 三个适配器，可插拔扩展；`verify_imports.py` 仍是零依赖兜底：
 
 - **三条铁律**：无证据不写存在性断言；落盘 `.py` 前必须过 `verify_code` 或脚本；结论区分「已验证（附证据）」与「未核实（推断）」。
 - **脚本 `scripts/verify_imports.py`**：与 `verify_code` 的 `undefined_reference` 同源规则，报错附最近邻建议
@@ -143,6 +143,10 @@ MCP 是 advisory，模型不一定会主动调 `verify_code`。`skills/paladin-a
   `~/.paladin/verify-trace.jsonl`（`PALADIN_VERIFY_TRACE` 可改路径）；三态 `verified/unverified/blocked`，
   `fix_state` 自动识别「修正后重验」。写盘旁路、失败不影响判定。`paladin verify-log --last 20` 回看
   （`--json` 机器可读）。WorkBuddy 无工具级 hook，「实时」靠 Skill 的「落盘即验、验后即记」节拍实现。
+- **事实核验与证据卡（判决 → 证据）**：`source_grounded` 适配器判断断言的数字/日期是否被给定来源支撑——
+  判 grounding 不判真伪，缺来源一律留白；裸 `fact` 仍无适配器（交证据是硬约束）。
+  `evidence_card.render()` 把结果渲染成带来源/时间/边界的可注入上下文文本块——**判决可忽略，证据必须面对**。
+  CLI：`paladin verify-fact --text "..." --source "..." [--source-ref --as-of]`（`--json`，证伪退出码 1）。
 
 ```bash
 python skills/paladin-anti-hallucination/scripts/verify_imports.py path/to/file.py --root .

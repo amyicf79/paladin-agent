@@ -93,6 +93,16 @@ def main(argv=None):
     log_cmd.add_argument("--last", type=int, default=20, help="只看最近 N 条（默认 20）")
     log_cmd.add_argument("--path", default=None, help="轨迹文件路径（覆盖环境变量）")
     log_cmd.add_argument("--json", action="store_true", dest="as_json", help="输出原始 JSON")
+    fact_cmd = sub.add_parser(
+        "verify-fact",
+        help="核验一条事实断言并输出证据卡（需 --text 与 --source/--source-file）",
+    )
+    fact_cmd.add_argument("--text", required=True, help="待核验的断言")
+    fact_cmd.add_argument("--source", default=None, help="来源文本")
+    fact_cmd.add_argument("--source-file", default=None, help="来源文件路径")
+    fact_cmd.add_argument("--source-ref", default=None, help="来源出处（URL / 文档名）")
+    fact_cmd.add_argument("--as-of", default=None, help="来源时间点")
+    fact_cmd.add_argument("--json", action="store_true", dest="as_json", help="输出 JSON 而非证据卡")
 
     args = parser.parse_args(argv)
     if args.command == "init":
@@ -127,6 +137,31 @@ def main(argv=None):
             mark = "NEW" if row["created"] else "SKIP"
             print(f"  [{mark}] {row['capsule_id']}  status={row['status']}  {row['trigger_pattern'][:48]}")
         return 0
+    elif args.command == "verify-fact":
+        from paladin.verification import verify_claim, evidence_card
+
+        source = args.source
+        if args.source_file:
+            try:
+                source = Path(args.source_file).expanduser().read_text(encoding="utf-8")
+            except OSError as e:
+                print(f"cannot read source file: {e}", file=sys.stderr)
+                return 2
+        claim = {
+            "kind": "source_grounded",
+            "text": args.text,
+            "source_text": source or "",
+        }
+        if args.source_ref:
+            claim["source_ref"] = args.source_ref
+        if args.as_of:
+            claim["as_of"] = args.as_of
+        result = verify_claim(claim, root=Path.cwd())
+        if args.as_json:
+            print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+        else:
+            print(evidence_card.render(result))
+        return 0 if result.passed else 1
     elif args.command == "verify-log":
         from paladin.verification.trace_log import read_last, read_stats, trace_path
         from pathlib import Path as _Path
@@ -161,7 +196,6 @@ def main(argv=None):
         auto = args.auto or cfg.demo.auto_mode
         Paladin.demo(auto=auto)
     elif args.command == "optimize":
-        import os, sys
         sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
         from paladin.strategy_optimizer import StrategyOptimizer
         opt = StrategyOptimizer(store_path=args.store)
@@ -177,7 +211,7 @@ def main(argv=None):
             print(f"  建议: {ins.recommendation}")
             print()
     elif args.command == "run":
-        import os, sys, time
+        import time
         sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
         from paladin.config import load_config
         from paladin.app import Paladin

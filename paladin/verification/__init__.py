@@ -9,8 +9,9 @@
 """
 from .claim import ClaimStatus, verify_claim
 from . import trace_log
+from . import evidence_card
 
 # 导入 adapters 触发内置适配器注册（副作用即契约，见 docs/VERIFY_CLAIM_CONTRACT.md）
 from . import adapters as _adapters  # noqa: F401
 
-__all__ = ["ClaimStatus", "verify_claim", "trace_log"]
+__all__ = ["ClaimStatus", "verify_claim", "trace_log", "evidence_card"]

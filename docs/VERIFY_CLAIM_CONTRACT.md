@@ -45,9 +45,13 @@ claim 传字符串时归一化为 `{"kind": "text", "text": ...}` → 无适配�
 | `cli_subcommand` | `subcommand`，可选 `targets`（默认 `paladin/cli.py`） | `repo_grep` | 入口文件可读且未注册该子命令 |
 | `path_exists` | `path`（root 内相对路径） | `repo_grep` | 该相对路径在 root 下不存在 |
 | `symbol_exists` | `path` + `symbol` | `repo_grep` | 目标文件顶层无该定义 |
+| `source_grounded` | `text` + `source_text`，可选 `source_ref`/`as_of` | `source_grounding` | 来源里同上下文同单位但数值不同的明确反证 |
 
 - 绝对路径、`..`、`..` 之外的路径、非法符号名 → `unverified`（不做越界断言）。
-- `fact` / `text` / 未知 kind → `unverified`，提示需要事实检索适配器（尚未实现）。
+- `source_grounded` 判的是「断言的可核对原子是否被给定来源支撑」（grounding），**不是断言是否为真**。
+  缺 `source_text` → `unverified`（交证据是硬约束）；同类同上下文不同数值 → `blocked`；搜不到一律留白。
+  `fact` kind **故意不注册**，裸事实无来源仍 `unverified`——必须显式用 `source_grounded` 才可能 `verified`。
+- `fact` / `text` / 未知 kind → `unverified`。
 - 动态导出、`*` 导入、`__getattr__`、二进制扩展 → `unverified`（宁可留白，不要误杀）。
 
 ## 四、适配器接口（贡献新适配器照此实现）
@@ -82,3 +86,20 @@ Hook / PreToolUse 属于硬门禁通道，默认 Fail-Open；是否启用由用�
 - `python_ast` 适配器直接调用 `verify_code` 同源的 `_check_references`，规则不分叉；
   回归测试锁定两边判定一致，改规则必须两边同步。
 - 两者都不做属性级 / 运行时语义核验；`verified` ≠ 行为正确，仍需测试或实跑。
+
+## 七、证据卡（从判决到证据）
+
+`paladin.verification.evidence_card.render(result)` 把三态结果渲染成可注入上下文的文本块：
+带断言、来源/出处/时间、逐条依据、三态边界提示。**判决可以被忽略，证据一旦进入上下文就必须面对。**
+`verified` 卡明确标注「来源支撑 ≠ 事实为真」；`unverified` 卡指出缺什么；`blocked` 卡列反证。
+
+CLI 入口（无需 MCP，零依赖）：
+```bash
+paladin verify-fact --text "公司成立于 1999 年" \
+  --source "该公司成立于 1999 年" --source-ref "report-42" --as-of 2026-12-18
+```
+`--source-file` 从文件读来源，`--json` 机器可读；`blocked` 时退出码 1，其余 0。
+
+定位：Paladin 从「判决式门禁」转向「证据基础设施」。前者产出可忽略的 verdict，后者产出带来源与边界的
+evidence。结构幻觉用 `python_ast`/`repo_grep`，事实幻觉用 `source_grounding`；自动检索取证据是下一步，
+需要外部检索源，当前不接——没有来源就诚实留白。
