@@ -34,6 +34,7 @@ from .capsule import (
     normalize_error_signature,
 )
 from .store import CapsuleStore
+from .budget_ledger import BudgetLedger
 from paladin.gating.budget_bridge import metacognition_signal, store_health_signal
 
 SANDBOX_VERSION = "paladin-sandbox/2.0"
@@ -79,7 +80,7 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "check_budget",
-        "description": "预算与元认知门控。判断当前是在收敛还是发散死循环，返回 allow / downgrade / recall_first / halt；传 task_signature 时接入真实 MetacognitionGate.assess()，并附带 EntropyBudget 经验库健康度 store_health。",
+        "description": "预算与元认知门控。判断当前是在收敛还是发散死循环，返回 allow / downgrade / recall_first / halt；传 task_signature 时接入真实 MetacognitionGate.assess()，并附带 EntropyBudget 经验库健康度 store_health。按 task_id 累计真实 token 扣费账本（accounting），调用方不传 remaining_budget_tokens 时从账本推算剩余预算。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -87,6 +88,7 @@ TOOLS: List[Dict[str, Any]] = [
                 "action_type": {"type": "string", "enum": ["llm_call", "retry", "tool_exec", "explore"]},
                 "attempt_count": {"type": "integer", "minimum": 1, "description": "当前已尝试次数（从 1 开始）"},
                 "estimated_tokens": {"type": "integer", "minimum": 0},
+                "actual_tokens": {"type": "integer", "minimum": 0, "description": "本次动作实际消耗的 token（调用完成后回传，用于真实扣费记账；可选）"},
                 "last_error_signature": {"type": "string", "description": "上次失败的错误签名，用于检测原地打转"},
                 "remaining_budget_tokens": {"type": "integer", "minimum": 0},
                 "task_signature": {"type": "string", "description": "任务/动作意图描述（可选；传入后调用 MetacognitionGate.assess() 评估认知分区与置信度）"},
@@ -861,6 +863,7 @@ class PaladinTools:
         self.max_retries = max_retries
         self.cwd = Path(cwd or os.getcwd())
         self._tasks: Dict[str, List[str]] = {}   # task_id -> 历史 error_signature
+        self._ledger = BudgetLedger(self.store.path)  # task_id -> 真实扣费账本
 
     # -- 1) recall_experience --------------------------------------------- #
     def recall_experience(self, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -931,11 +934,21 @@ class PaladinTools:
         est = _int_arg("estimated_tokens", 0, minimum=0)
         if est is None:
             return {"error": "estimated_tokens must be an integer >= 0"}
+        actual = _int_arg("actual_tokens", 0, minimum=0)
+        if actual is None:
+            return {"error": "actual_tokens must be an integer >= 0"}
         remaining = None
+        budget_source: Optional[str] = None
         if args.get("remaining_budget_tokens") is not None:
             remaining = _int_arg("remaining_budget_tokens", 0, minimum=0)
             if remaining is None:
                 return {"error": "remaining_budget_tokens must be an integer >= 0"}
+            budget_source = "caller"
+        else:
+            # 调用方未传预算时，从账本续读上次快照：预算不因调用方忘传而失效。
+            remaining = self._ledger.remaining(task_id)
+            if remaining is not None:
+                budget_source = "ledger"
 
         risk_level = str(args.get("risk_level", "normal") or "normal").strip().lower()
         if risk_level not in ("low", "normal", "high"):
@@ -1008,6 +1021,16 @@ class PaladinTools:
             )
             tier = "none"
 
+        # -- 真实扣费记账：累计估/实消耗、续读剩余预算、落盘（失败不阻断决策） -- #
+        accounting = self._ledger.record(
+            task_id,
+            action=action,
+            estimated_tokens=est,
+            remaining=remaining,
+            actual_tokens=actual,
+            decision=decision,
+        )
+
         payload: Dict[str, Any] = {
             "decision": decision,
             "reason": reason,
@@ -1015,6 +1038,8 @@ class PaladinTools:
             "suggested_model_tier": tier,
             "max_retries_left": max(0, self.max_retries - attempt),
             "budget_left_tokens": budget_left,
+            "budget_source": budget_source,
+            "accounting": accounting,
             "store_health": store_health,
             "audit_id": _audit_id("gate", [task_id, action, attempt, sig, decision]),
         }
