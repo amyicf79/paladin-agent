@@ -1,0 +1,600 @@
+"""Paladin MCP Tools (v2, stdlib only) — 5 个核心工具的定义与实现。
+
+闭环：recall_experience -> check_budget -> verify_code -> record_experience -> report_outcome
+
+对草案入参schema的修正：
+  * report_outcome 增加必填 `agent` —— 状态机靠「跨 Agent 独立复现」晋升，
+    没有 agent 就永远无法从 QUARANTINE -> ACTIVE。
+  * record_experience 的 evidence 一律清零 reproduction_count / reproduced_by，
+    写入方不能自带「我复现过了」。
+  * check_budget 的重复错误检测按 task_id 累积状态（原草案缺少状态载体）。
+"""
+from __future__ import annotations
+
+import ast
+import hashlib
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from .capsule import (
+    CapsuleStatus,
+    EnvSignature,
+    ExperienceCapsule,
+    VerificationEvidence,
+    normalize_error_signature,
+)
+from .store import CapsuleStore
+
+SANDBOX_VERSION = "paladin-sandbox/2.0"
+
+INSTRUCTIONS = """Paladin v2 closed loop (follow strictly):
+1. On any error or complex task -> call recall_experience first. If recommendation == "use_capsule", apply the patch; if "verify_before_use", re-verify before applying.
+2. Before retrying or making an expensive LLM call -> call check_budget. If decision == "halt", stop and report; if "recall_first", call recall_experience; if "downgrade", switch to suggested_model_tier.
+3. Before executing generated code -> call verify_code.
+4. After applying a recalled capsule -> always call report_outcome (agent = your own name; outcome = success | failure | unsafe).
+5. After solving a new non-trivial problem and verifying it -> call record_experience with the evidence returned by verify_code."""
+
+# --------------------------------------------------------------------------- #
+# Tool schemas (MCP tools/list format)
+# --------------------------------------------------------------------------- #
+_ENV_SCHEMA = {
+    "type": "object",
+    "description": "EnvSignature: current runtime fingerprint",
+    "properties": {
+        "os_name": {"type": "string", "description": "linux | darwin | windows | any"},
+        "python_version": {"type": "string", "description": "major.minor, e.g. 3.12"},
+        "runtime_mode": {"type": "string", "default": "stdlib"},
+        "dependencies": {"type": "object", "additionalProperties": {"type": "string"}},
+        "tags": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["os_name", "python_version"],
+}
+
+TOOLS: List[Dict[str, Any]] = [
+    {
+        "name": "recall_experience",
+        "description": "召回高声誉经验胶囊。只返回 ACTIVE 且环境兼容的胶囊；poisoned/deprecated 永不返回。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "错误摘要或任务意图描述"},
+                "error_signature": {"type": "string", "description": "标准化错误签名（可选，精确命中优先）"},
+                "env": _ENV_SCHEMA,
+                "min_reputation": {"type": "number", "default": 0.45, "minimum": 0, "maximum": 1},
+                "top_k": {"type": "integer", "default": 3, "minimum": 1, "maximum": 10},
+            },
+            "required": ["query", "env"],
+        },
+    },
+    {
+        "name": "check_budget",
+        "description": "预算与元认知门控。判断当前是在收敛还是发散死循环，返回 allow / downgrade / recall_first / halt。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task_id": {"type": "string", "description": "当前会话/任务唯一 ID"},
+                "action_type": {"type": "string", "enum": ["llm_call", "retry", "tool_exec", "explore"]},
+                "attempt_count": {"type": "integer", "minimum": 1, "description": "当前已尝试次数（从 1 开始）"},
+                "estimated_tokens": {"type": "integer", "minimum": 0},
+                "last_error_signature": {"type": "string", "description": "上次失败的错误签名，用于检测原地打转"},
+                "remaining_budget_tokens": {"type": "integer", "minimum": 0},
+            },
+            "required": ["task_id", "action_type", "attempt_count"],
+        },
+    },
+    {
+        "name": "verify_code",
+        "description": "策略校验 + 受限执行。AST 拦截危险调用/越权路径，按需运行验证命令，产出可直接填入 capsule.evidence 的证据对象。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "code": {"type": "string", "description": "待校验的 Python 代码（与 file_path 二选一）"},
+                "file_path": {"type": "string", "description": "待校验文件路径"},
+                "check_command": {"type": "string", "description": "验证命令，如 pytest tests/；需 allow_subprocess=true"},
+                "policy": {
+                    "type": "object",
+                    "properties": {
+                        "allow_network": {"type": "boolean", "default": False},
+                        "allow_subprocess": {"type": "boolean", "default": False},
+                        "allowed_paths": {"type": "array", "items": {"type": "string"}, "default": ["."]},
+                        "timeout_sec": {"type": "integer", "default": 10, "minimum": 1, "maximum": 120},
+                    },
+                },
+            },
+        },
+    },
+    {
+        "name": "record_experience",
+        "description": "写入经验胶囊。Quarantine-by-Default：缺有效 evidence 一律进隔离区；不可自带复现证据。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "trigger_pattern": {"type": "string"},
+                "error_signature": {"type": "string"},
+                "solution_summary": {"type": "string"},
+                "solution_steps": {"type": "array", "items": {"type": "string"}},
+                "patch_or_snippet": {"type": "string"},
+                "env": _ENV_SCHEMA,
+                "evidence": {"type": "object", "description": "verify_code 返回的 evidence 原样透传"},
+                "source_agent": {"type": "string", "description": "如 claude-code / cursor / paladin"},
+                "parent_id": {"type": "string", "description": "若为旧胶囊的升级版本，传旧 capsule_id"},
+                "ttl_days": {"type": "integer", "default": 90},
+            },
+            "required": ["trigger_pattern", "solution_summary", "solution_steps", "env", "source_agent"],
+        },
+    },
+    {
+        "name": "report_outcome",
+        "description": "回传胶囊复用结果（success / failure / unsafe），驱动非对称奖惩、毒化与 TTL。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "capsule_id": {"type": "string"},
+                "outcome": {"type": "string", "enum": ["success", "failure", "unsafe"]},
+                "agent": {"type": "string", "description": "回传结果的 Agent 名（用于判定跨 Agent 独立复现）"},
+                "env_fingerprint": {"type": "string"},
+                "notes": {"type": "string"},
+                "token_saved": {"type": "integer", "minimum": 0},
+            },
+            "required": ["capsule_id", "outcome", "agent"],
+        },
+    },
+]
+
+
+def list_tools() -> List[Dict[str, Any]]:
+    return TOOLS
+
+
+def _audit_id(prefix: str, payload: Any) -> str:
+    raw = json.dumps(payload, sort_keys=True, default=str, ensure_ascii=False)
+    return f"{prefix}_{hashlib.sha1(raw.encode('utf-8')).hexdigest()[:8]}"
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+# --------------------------------------------------------------------------- #
+# verify_code 静态策略检查
+# --------------------------------------------------------------------------- #
+_NETWORK_MODULES = {"socket", "ssl", "urllib", "urllib2", "urllib3", "http", "requests", "ftplib", "smtplib", "telnetlib", "xmlrpc", "aiohttp", "httpx"}
+_PROC_MODULES = {"subprocess", "multiprocessing", "pty", "ctypes", "cffi"}
+_BANNED_BUILTINS = {"eval", "exec", "compile", "__import__", "globals", "locals", "breakpoint"}
+_BANNED_ATTRS = {
+    "os": {"system", "popen", "execv", "execve", "execvp", "execl", "remove", "unlink", "rmdir", "removedirs", "kill", "fork", "chmod", "chown"},
+    "shutil": {"rmtree", "move"},
+    "sys": {"exit"},
+}
+_PROC_ATTRS = {"subprocess": {"run", "call", "check_call", "check_output", "Popen"}, "os": {"spawnl", "spawnv", "spawnvp", "spawnve"}, "multiprocessing": {"Process", "Pool"}}
+
+
+def _is_under(path: Path, roots: List[Path]) -> bool:
+    try:
+        rp = path.resolve()
+        return any(rp == r or r in rp.parents for r in roots)
+    except OSError:
+        return False
+
+
+def _scan_policy(code: str, policy: Dict[str, Any], cwd: Path) -> List[str]:
+    """返回 violations 列表（空 = 通过）。"""
+    allow_network = bool(policy.get("allow_network", False))
+    allow_subprocess = bool(policy.get("allow_subprocess", False))
+    allowed_paths = [Path(p) for p in (policy.get("allowed_paths") or ["."])]
+    allowed_roots = [(cwd / p).resolve() if not Path(p).is_absolute() else Path(p).resolve() for p in allowed_paths]
+
+    violations: List[str] = []
+    try:
+        tree = ast.parse(code)
+    except SyntaxError as e:
+        return [f"SyntaxError: {e.msg} (line {e.lineno})"]
+
+    # 别名追踪：防 `import os as o; o.system()` / `from os import system as s; s()` 绕过
+    module_aliases: Dict[str, str] = {}
+    attr_imports: Dict[str, tuple] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname:
+                    module_aliases[alias.asname] = alias.name
+                else:
+                    root0 = alias.name.split(".")[0]
+                    module_aliases[root0] = root0
+        elif isinstance(node, ast.ImportFrom):
+            root0 = (node.module or "").split(".")[0]
+            for alias in node.names:
+                if alias.name != "*":
+                    attr_imports[alias.asname or alias.name] = (root0, alias.name)
+
+    def _real_module(name: Optional[str]) -> Optional[str]:
+        if name is None:
+            return None
+        return module_aliases.get(name, name)
+
+    for node in ast.walk(tree):
+        # import 检查
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root = alias.name.split(".")[0]
+                if root in _NETWORK_MODULES and not allow_network:
+                    violations.append(f"network module import blocked: {alias.name}")
+                if root in _PROC_MODULES and not allow_subprocess:
+                    violations.append(f"process/ffi module import blocked: {alias.name}")
+        elif isinstance(node, ast.ImportFrom):
+            root = (node.module or "").split(".")[0]
+            if root in _NETWORK_MODULES and not allow_network:
+                violations.append(f"network module import blocked: {node.module}")
+            if root in _PROC_MODULES and not allow_subprocess:
+                violations.append(f"process/ffi module import blocked: {node.module}")
+        # 危险调用
+        elif isinstance(node, ast.Call):
+            fn = node.func
+            if isinstance(fn, ast.Name) and fn.id in _BANNED_BUILTINS:
+                violations.append(f"dangerous builtin call blocked: {fn.id}()")
+            elif isinstance(fn, ast.Name) and fn.id in attr_imports:
+                # from os import system as s; s(...)
+                mod, attr = attr_imports[fn.id]
+                if attr in _BANNED_ATTRS.get(mod, ()):
+                    violations.append(f"dangerous call blocked: {mod}.{attr}() (imported as {fn.id})")
+                elif attr in _PROC_ATTRS.get(mod, ()) and not allow_subprocess:
+                    violations.append(f"process call blocked: {mod}.{attr}() (imported as {fn.id})")
+            elif isinstance(fn, ast.Attribute):
+                base = fn.value.id if isinstance(fn.value, ast.Name) else None
+                real_base = _real_module(base)
+                if real_base and fn.attr in _BANNED_ATTRS.get(real_base, ()):
+                    violations.append(f"dangerous call blocked: {real_base}.{fn.attr}()")
+                elif real_base and fn.attr in _PROC_ATTRS.get(real_base, ()) and not allow_subprocess:
+                    violations.append(f"process call blocked: {real_base}.{fn.attr}()")
+            # getattr(os, "system")(...) 绕过
+            if (
+                isinstance(fn, ast.Name) and fn.id == "getattr"
+                and len(node.args) >= 2
+                and isinstance(node.args[0], ast.Name)
+                and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str)
+            ):
+                real_base = _real_module(node.args[0].id)
+                attr = node.args[1].value
+                if real_base and attr in _BANNED_ATTRS.get(real_base, ()):
+                    violations.append(f"dangerous call blocked: getattr({real_base}, {attr!r})")
+                elif real_base and attr in _PROC_ATTRS.get(real_base, ()) and not allow_subprocess:
+                    violations.append(f"process call blocked: getattr({real_base}, {attr!r})")
+            # open() 路径越界（仅字面量可判）
+            name = fn.id if isinstance(fn, ast.Name) else (fn.attr if isinstance(fn, ast.Attribute) else "")
+            if name == "open" and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                target = Path(node.args[0].value)
+                if not target.is_absolute():
+                    target = cwd / target
+                if not _is_under(target, allowed_roots):
+                    violations.append(f"path outside allowed roots: {node.args[0].value}")
+            if name in ("Path",) and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                pass
+    # 去重保序
+    seen = set()
+    return [v for v in violations if not (v in seen or seen.add(v))]
+
+
+# --------------------------------------------------------------------------- #
+# 工具实现
+# --------------------------------------------------------------------------- #
+class PaladinTools:
+    """持有 store 与门控状态；process-global 单例由 mcp_server 负责。"""
+
+    def __init__(self, store: CapsuleStore, max_retries: int = 3, cwd: Optional[str] = None):
+        self.store = store
+        self.max_retries = max_retries
+        self.cwd = Path(cwd or os.getcwd())
+        self._tasks: Dict[str, List[str]] = {}   # task_id -> 历史 error_signature
+
+    # -- 1) recall_experience --------------------------------------------- #
+    def recall_experience(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        query = str(args.get("query", "")).strip()
+        if not query:
+            return {"error": "query is required"}
+        env_raw = args.get("env") or {}
+        if not env_raw.get("os_name") or not env_raw.get("python_version"):
+            return {"error": "env.os_name and env.python_version are required"}
+        env = EnvSignature.from_dict(env_raw)
+        min_rep = float(args.get("min_reputation", 0.45))
+        top_k = int(args.get("top_k", 3))
+        sig = str(args.get("error_signature", ""))
+
+        hits = self.store.recall(
+            query=query, error_signature=sig, env=env,
+            min_reputation=min_rep, top_k=top_k,
+        )
+        capsules = []
+        exact_any = False
+        for score, c in hits:
+            tier = c.env.compat(env)
+            if tier == "exact":
+                exact_any = True
+            ev = c.evidence
+            capsules.append({
+                "capsule_id": c.capsule_id,
+                "score": score,
+                "reputation_score": c.reputation.effective_score(None, c.half_life_days),
+                "status": c.status.value,
+                "env_warning": None if tier == "exact" else f"env_compat={tier}",
+                "solution_summary": c.solution_summary,
+                "solution_steps": list(c.solution_steps),
+                "patch_or_snippet": c.patch_or_snippet,
+                "evidence_summary": ev.stdout_summary if ev else "",
+            })
+        if not capsules:
+            rec = "no_match"
+        elif exact_any and capsules[0]["score"] >= 0.5:
+            rec = "use_capsule"
+        else:
+            rec = "verify_before_use"
+        return {"matched": bool(capsules), "exact_env_match": exact_any, "capsules": capsules, "recommendation": rec}
+
+    # -- 2) check_budget --------------------------------------------------- #
+    def check_budget(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        task_id = str(args.get("task_id", "")).strip()
+        action = str(args.get("action_type", "")).strip()
+        if not task_id or action not in ("llm_call", "retry", "tool_exec", "explore"):
+            return {"error": "task_id and valid action_type are required"}
+        attempt = int(args.get("attempt_count", 1))
+        if attempt < 1:
+            return {"error": "attempt_count must be >= 1"}
+        est = int(args.get("estimated_tokens", 0))
+        remaining = args.get("remaining_budget_tokens")
+        sig = str(args.get("last_error_signature", ""))
+
+        hist = self._tasks.setdefault(task_id, [])
+        # repeats = 本次之前已经连续出现过的同签名次数（不含本次）
+        repeats = 0
+        if sig:
+            for prev in reversed(hist):
+                if prev == sig:
+                    repeats += 1
+                else:
+                    break
+            hist.append(sig)
+        streak = repeats + 1 if sig else 0
+
+        entropy = round(min(1.0, 0.15 + 0.2 * streak + 0.06 * attempt + (0.1 if est > 0 else 0.0)), 3)
+        budget_left = None
+        if remaining is not None:
+            remaining = int(remaining)
+            budget_left = max(0, remaining - est)
+
+        if remaining is not None and est > remaining:
+            decision, reason, tier = "halt", f"预估 {est} tokens 超出剩余预算 {remaining}。", "none"
+        elif repeats >= 2:
+            decision, reason, tier = "halt", f"同一 error_signature 连续 {streak} 次无进展，判定发散，停止盲目重试。", "none"
+        elif repeats == 1 and attempt >= 2 and sig:
+            decision, reason, tier = "recall_first", "上次已报同一错误，先 recall_experience 再决定是否重试。", "none"
+        elif attempt > self.max_retries:
+            decision, reason, tier = "halt", f"尝试次数 {attempt} 超过上限 {self.max_retries}，建议换策略或上报。", "none"
+        elif remaining is not None and remaining > 0 and est > remaining * 0.5:
+            decision, reason, tier = "downgrade", "本次预估消耗超过剩余预算一半，降级到 small 档模型。", "small"
+        elif attempt >= 3 or action == "retry":
+            decision, reason, tier = "downgrade", "已多次尝试，优先用便宜档位试探。", "small"
+        else:
+            decision, reason, tier = "allow", "预算与尝试次数在正常范围。", ("reasoning" if action == "explore" else "standard")
+
+        return {
+            "decision": decision,
+            "reason": reason,
+            "entropy_score": entropy,
+            "suggested_model_tier": tier,
+            "max_retries_left": max(0, self.max_retries - attempt),
+            "budget_left_tokens": budget_left,
+            "audit_id": _audit_id("gate", [task_id, action, attempt, sig, decision]),
+        }
+
+    # -- 3) verify_code ---------------------------------------------------- #
+    def verify_code(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        code = args.get("code")
+        file_path = args.get("file_path")
+        if code is None and file_path is None:
+            return {"error": "code or file_path is required"}
+        policy = dict(args.get("policy") or {})
+        allow_subprocess = bool(policy.get("allow_subprocess", False))
+        timeout_sec = int(policy.get("timeout_sec", 10))
+        cwd = self.cwd
+
+        if code is None:
+            try:
+                code = Path(file_path).read_text(encoding="utf-8")
+            except OSError as e:
+                return {"error": f"cannot read file: {e}"}
+        code = str(code)
+
+        violations = _scan_policy(code, policy, cwd)
+        policy_ok = not violations
+        check_command = str(args.get("check_command") or "").strip()
+
+        passed = policy_ok
+        exec_ms = 0
+        stdout_summary = ""
+        if policy_ok and check_command:
+            if not allow_subprocess:
+                violations.append("check_command requires policy.allow_subprocess=true")
+                policy_ok = False
+                passed = False
+            else:
+                t0 = time.perf_counter()
+                try:
+                    # Windows 下 posix 拆分会把 C:\... 的反斜杠吃掉，路径带空格也必须保引号
+                    argv = shlex.split(check_command, posix=(os.name != "nt"))
+                    argv = [a[1:-1] if len(a) >= 2 and a[0] == a[-1] and a[0] in "\"'" else a for a in argv]
+                    proc = subprocess.run(
+                        argv, cwd=str(cwd),
+                        capture_output=True, text=True, timeout=timeout_sec,
+                    )
+                    exec_ms = int((time.perf_counter() - t0) * 1000)
+                    out = (proc.stdout or "") + (proc.stderr or "")
+                    stdout_summary = out.strip().splitlines()[-1][:500] if out.strip() else ""
+                    passed = proc.returncode == 0
+                    if not passed and not stdout_summary:
+                        stdout_summary = f"exit code {proc.returncode}"
+                except subprocess.TimeoutExpired:
+                    exec_ms = int((time.perf_counter() - t0) * 1000)
+                    violations.append(f"check_command timeout after {timeout_sec}s")
+                    passed = False
+                    stdout_summary = "timeout"
+                except OSError as e:
+                    violations.append(f"check_command failed to start: {e}")
+                    passed = False
+
+        evidence = {
+            "passed": passed,
+            "validator_version": SANDBOX_VERSION,
+            "command_or_check": check_command or "ast_policy",
+            "stdout_summary": stdout_summary or ("policy_ok" if passed else "; ".join(violations)[:500]),
+            "exec_ms": exec_ms,
+            "verified_at": _now_iso(),
+            "sandbox_policy_passed": policy_ok,
+            "reproduction_count": 0,
+            "reproduced_by": [],
+        }
+        return {
+            "passed": passed,
+            "sandbox_policy_passed": policy_ok,
+            "violations": violations,
+            "evidence": evidence,
+            "audit_id": _audit_id("sbx", [code[:80], check_command, violations]),
+        }
+
+    # -- 4) record_experience ---------------------------------------------- #
+    def record_experience(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        trigger = str(args.get("trigger_pattern", "")).strip()
+        summary = str(args.get("solution_summary", "")).strip()
+        steps = args.get("solution_steps")
+        env_raw = args.get("env")
+        source = str(args.get("source_agent", "")).strip()
+        if not trigger or not summary or not isinstance(steps, list) or not steps or not isinstance(env_raw, dict) or not source:
+            return {"error": "trigger_pattern, solution_summary, solution_steps, env, source_agent are required"}
+
+        env = EnvSignature.from_dict(env_raw)
+        ev_raw = args.get("evidence")
+        evidence: Optional[VerificationEvidence] = None
+        if isinstance(ev_raw, dict):
+            ev = VerificationEvidence.from_dict(ev_raw)
+            # 写入方不得自带复现证据
+            ev.reproduction_count = 0
+            ev.reproduced_by = []
+            evidence = ev
+
+        sig = str(args.get("error_signature", ""))
+
+        parent_id = args.get("parent_id")
+        parent = self.store.get(parent_id) if parent_id else None
+        if parent_id and parent is None:
+            return {"error": f"parent capsule not found: {parent_id}"}
+
+        if parent is not None:
+            child = parent.new_version(
+                trigger_pattern=trigger,
+                error_signature=sig or parent.error_signature,
+                solution_summary=summary,
+                solution_steps=[str(s) for s in steps],
+                patch_or_snippet=str(args.get("patch_or_snippet", "")),
+                env=env,
+                evidence=evidence,
+                source_agent=source,
+                ttl_days=int(args.get("ttl_days", parent.ttl_days)),
+            )
+            child.evaluate_status()
+            self.store.save(parent)
+            self.store.save(child)
+        else:
+            child = ExperienceCapsule(
+                trigger_pattern=trigger,
+                error_signature=sig,
+                solution_summary=summary,
+                solution_steps=[str(s) for s in steps],
+                patch_or_snippet=str(args.get("patch_or_snippet", "")),
+                env=env,
+                evidence=evidence,
+                source_agent=source,
+                ttl_days=int(args.get("ttl_days", 90)),
+            )
+            child.evaluate_status()
+            existing = self.store.get(child.capsule_id)
+            if existing is not None:
+                return {
+                    "capsule_id": existing.capsule_id,
+                    "status": existing.status.value,
+                    "initial_reputation": existing.reputation.effective_score(),
+                    "env_fingerprint": existing.env.fingerprint(),
+                    "message": "胶囊已存在，未重复写入；如需更新请传 parent_id 派生新版本。",
+                }
+            self.store.save(child)
+
+        return {
+            "capsule_id": child.capsule_id,
+            "status": child.status.value,
+            "initial_reputation": child.reputation.score,
+            "env_fingerprint": child.env.fingerprint(),
+            "message": "已写入隔离区；另一 Agent 复现成功并调用 report_outcome(success, agent=...) 后才会晋升 active。",
+        }
+
+    # -- 5) report_outcome ------------------------------------------------- #
+    def report_outcome(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        capsule_id = str(args.get("capsule_id", "")).strip()
+        outcome = str(args.get("outcome", "")).strip()
+        agent = str(args.get("agent", "")).strip()
+        if not capsule_id or outcome not in ("success", "failure", "unsafe") or not agent:
+            return {"error": "capsule_id, outcome (success|failure|unsafe), agent are required"}
+
+        c = self.store.get(capsule_id)
+        if c is None:
+            return {"error": f"capsule not found: {capsule_id}"}
+
+        prev = c.status
+        new = c.record_outcome(outcome, agent=agent)
+        notes = args.get("notes")
+        token_saved = args.get("token_saved")
+        if notes or token_saved:
+            c.history.append({
+                "at": _now_iso(), "event": "outcome_note",
+                "detail": {"notes": str(notes or ""), "token_saved": int(token_saved or 0)},
+            })
+        self.store.save(c)
+
+        if new == CapsuleStatus.POISONED:
+            action = "quarantined_and_blocked"
+        elif prev != CapsuleStatus.ACTIVE and new == CapsuleStatus.ACTIVE:
+            action = "promoted"
+        elif prev != CapsuleStatus.QUARANTINE and new == CapsuleStatus.QUARANTINE:
+            action = "demoted_to_quarantine"
+        else:
+            action = "score_updated"
+
+        return {
+            "capsule_id": c.capsule_id,
+            "previous_status": prev.value,
+            "new_status": new.value,
+            "new_reputation_score": c.reputation.score,
+            "consecutive_failures": c.reputation.consecutive_failures,
+            "action_taken": action,
+        }
+
+    # -- dispatch ---------------------------------------------------------- #
+    def dispatch(self, name: str, args: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        handlers = {
+            "recall_experience": self.recall_experience,
+            "check_budget": self.check_budget,
+            "verify_code": self.verify_code,
+            "record_experience": self.record_experience,
+            "report_outcome": self.report_outcome,
+        }
+        fn = handlers.get(name)
+        if fn is None:
+            return {"error": f"unknown tool: {name}"}
+        try:
+            return fn(dict(args or {}))
+        except Exception as e:  # noqa: BLE001
+            return {"error": f"{type(e).__name__}: {e}"}

@@ -1,279 +1,160 @@
 #!/usr/bin/env python3
-"""Paladin MCP Server v0.1 — Model Context Protocol stdio server
-暴露 Paladin 三个可移植能力给任何 MCP Host (Qoder/Cursor/GA)
-协议: JSON-RPC 2.0 over stdin/stdout (同 IXNO mcp_server 模式, 零依赖)
+"""Paladin v2.0 MCP Gate Server — stdio JSON-RPC 2.0（零第三方依赖）。
 
-工具:
-  1. paladin_generate_tool  — 运行时工具合成 (codegen.py CodeGenerator)
-  2. paladin_sop_validate   — 执行前 schema 校验 (validator.py validate_tool)
-  3. paladin_learn          — 经验记录 (experience_store.py get_store)
+定位：AI 的门禁。5 个工具来自 `paladin.experience.mcp_tools`（已修正版），
+存储走 `paladin.experience.store.CapsuleStore`（双读单写），本文件只做 MCP 协议壳：
 
-启动: python paladin_mcp_server.py
-MCP 配置:
-  {"mcpServers": {"paladin": {"command": "python",
-    "args": ["H:/GA/GenericAgent/paladin/paladin_mcp_server.py"]}}}
+  * initialize        —— 协商 protocolVersion，注入 INSTRUCTIONS 调用时序
+  * tools/list        —— 暴露 5 个门禁工具
+  * tools/call        —— 调 PaladinTools.dispatch；参数/执行错误走 result.isError
+  * ping              —— 可选保活
+
+与草稿骨架的差异（均为实测确认过的缺陷）：
+  1. report_outcome 透传必填 agent，否则状态机永远无法 QUARANTINE -> ACTIVE。
+  2. 经验库默认落在用户目录 `~/.paladin/capsules`（可用 --store 或环境变量
+     PALADIN_CAPSULE_DIR 覆盖），不再随手写 cwd 下的 paladin_experiences.json。
+  3. 直接复用 PaladinTools：record_experience 强制清零自带复现证据、
+     verify_code 识别别名导入绕过、check_budget 做入参校验。
+
+运行：python -m paladin.integrations.paladin_mcp_server [--store DIR] [--cwd DIR]
+MCP 配置（示例）：
+  {"mcpServers": {"paladin-gate": {
+    "command": "python",
+    "args": ["-m", "paladin.integrations.paladin_mcp_server", "--store", "~/.paladin/capsules"]
+  }}}
 """
-import json, os, sys, traceback
+from __future__ import annotations
 
-_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-_PARENT = os.path.dirname(_SCRIPT_DIR)
-# Paladin 是包（内部相对导入），需把父目录加入 path 以 from paladin.* 导入
-if _PARENT not in sys.path:
-    sys.path.insert(0, _PARENT)
-if _SCRIPT_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPT_DIR)
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any, Dict, Optional, TextIO
 
-SERVER_INFO = {"name": "paladin", "version": "0.1.0"}
+from paladin.experience.mcp_tools import INSTRUCTIONS, TOOLS, PaladinTools
+from paladin.experience.store import CapsuleStore
 
+SERVER_NAME = "paladin-gate"
+SERVER_VERSION = "2.0.0"
 
-def _tools_list():
-    return [
-        {
-            "name": "paladin_generate_tool",
-            "description": "运行时生成工具代码: 描述需要的能力→CodeGenerator 生成 Python 工具→保存",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "name": {"type": "string", "description": "工具名(小写下划线)"},
-                    "description": {"type": "string", "description": "工具要做什么"},
-                    "params": {"type": "object", "description": "参数schema {名:类型}"},
-                },
-                "required": ["name", "description"],
-            },
-        },
-        {
-            "name": "paladin_sop_validate",
-            "description": "执行前校验工具代码: 跑测试用例验证生成代码正确性(含repair提示)",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "tool_name": {"type": "string"},
-                    "code": {"type": "string", "description": "待校验的Python代码"},
-                    "test_cases": {"type": "array", "items": {"type": "object"}},
-                },
-                "required": ["tool_name", "code"],
-            },
-        },
-        {
-            "name": "paladin_learn",
-            "description": "记录经验到经验商店: 成功/失败事件，积累修复模式库",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "event_type": {"type": "string", "description": "success|failure|repair"},
-                    "detail": {"type": "object", "description": "事件详情(错误类型/修复模式等)"},
-                },
-                "required": ["event_type", "detail"],
-            },
-        },
-        {
-            "name": "paladin_synthesize",
-            "description": "端到端工具合成闭环: 描述→生成→校验→自动修复→热加载→经验记录, 返回生产级工具",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "name": {"type": "string", "description": "工具名"},
-                    "description": {"type": "string", "description": "工具要做什么"},
-                    "test_cases": {"type": "array", "items": {"type": "object"}, "description": "测试用例(可选,缺省自动推断)"},
-                    "max_attempts": {"type": "number", "description": "修复循环上限(默认3)"},
-                },
-                "required": ["name", "description"],
-            },
-        },
-    ]
+# 我们只实现了 tools/list + tools/call + initialize/ping 这层公共表面，
+# 这几个版本的这部分语义一致：客户端请求哪个就回显哪个，否则回最新已知版本。
+SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
+DEFAULT_PROTOCOL_VERSION = "2025-06-18"
 
 
-def _make_adapter(host_tools=None):
-    """从环境变量构造 LLM adapter（DeepSeek 兼容 OpenAI 协议，零第三方依赖）
-    host_tools: 宿主可调用工具清单（核调壳），传给 codegen 让生成代码优先用宿主生态"""
-    api_key = os.environ.get("DEEPSEEK_API_KEY") or os.environ.get("LLM_API_KEY")
-    if not api_key:
-        return None
-    base_url = os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
-    model = os.environ.get("DEEPSEEK_MODEL", "deepseek-chat")
-
-    class _Adapter:
-        def __init__(self):
-            self.host_tools = host_tools or []  # 方法/实例作用域可闭包，类体不行
-
-        def chat(self, messages):
-            import urllib.request
-            payload = json.dumps({"model": model, "messages": messages, "max_tokens": 800}).encode("utf-8")
-            req = urllib.request.Request(
-                base_url.rstrip("/") + "/chat/completions",
-                data=payload,
-                headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
-            )
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            return {"content": data["choices"][0]["message"]["content"]}
-
-    return _Adapter()
+def _default_store_dir() -> Path:
+    env = os.environ.get("PALADIN_CAPSULE_DIR")
+    if env:
+        return Path(env).expanduser()
+    return Path.home() / ".paladin" / "capsules"
 
 
-def _call_tool(name, args):
-    if name == "paladin_generate_tool":
-        from paladin.core.codegen import CodeGenerator
-        from paladin.orchestration.commander.protocol import MetaAction
-        meta = MetaAction(
-            action_type="generate_tool",
-            description=args.get("description", ""),
-            target_name=args.get("name", "generated_tool"),
+def _ok(req_id: Any, result: Dict[str, Any]) -> Dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": req_id, "result": result}
+
+
+def _err(req_id: Any, code: int, message: str, data: Any = None) -> Dict[str, Any]:
+    err: Dict[str, Any] = {"code": code, "message": message}
+    if data is not None:
+        err["data"] = data
+    return {"jsonrpc": "2.0", "id": req_id, "error": err}
+
+
+class PaladinGateServer:
+    """可测试的 MCP 请求处理器：handle() 输入 JSON-RPC dict，返回响应或 None（通知）。"""
+
+    def __init__(
+        self,
+        store_dir: Optional[str | Path] = None,
+        cwd: Optional[str | Path] = None,
+        tools: Optional[PaladinTools] = None,
+    ) -> None:
+        self.store_dir = (
+            Path(store_dir).expanduser() if store_dir is not None else _default_store_dir()
         )
-        gen = CodeGenerator(backend="mock")
-        code = gen.generate(meta)
-        saved = gen.save_to_file(code, meta.target_name, directory=os.path.join(_SCRIPT_DIR, "generated_tools"))
-        return {"ok": True, "code": code[:4000], "saved_to": str(saved)}
+        self.tools = tools or PaladinTools(CapsuleStore(self.store_dir), cwd=str(cwd) if cwd else None)
+        self._tool_names = {t["name"] for t in TOOLS}
 
-    if name == "paladin_sop_validate":
-        from paladin.core.validator import validate_tool
-        result = validate_tool(args["tool_name"], args["code"], args.get("test_cases", []))
-        # ValidationReport 等 dataclass → dict
-        if hasattr(result, "__dict__"):
-            result = result.__dict__
-        return {"ok": True, "result": result}
+    # -- JSON-RPC ---------------------------------------------------------- #
+    def handle(self, req: Any) -> Optional[Dict[str, Any]]:
+        if not isinstance(req, dict):
+            return _err(None, -32600, "Invalid Request: expected a JSON object")
+        method = req.get("method")
+        req_id = req.get("id")
+        is_notification = "id" not in req
+        params = req.get("params") or {}
+        if not isinstance(params, dict):
+            return _err(req_id, -32602, "Invalid params")
 
-    if name == "paladin_learn":
-        from datetime import datetime
-        from paladin.experience_store import get_store
-        from paladin.experience_store import Experience
-        store = get_store()
-        detail = args.get("detail", {})
-        exp = Experience(
-            problem_signature=detail.get("problem_signature", args.get("event_type", "unknown")),
-            tool_name=detail.get("tool_name", ""),
-            original_code=detail.get("original_code", ""),
-            repaired_code=detail.get("repaired_code", ""),
-            error_type=detail.get("error_type", ""),
-            error_message=detail.get("error_message", ""),
-            timestamp=datetime.now().isoformat(),
-            success=args.get("event_type") != "failure",
-        )
-        store.add_experience(exp)
-        return {"ok": True, "learned": args.get("event_type"), "exp_id": exp.problem_signature}
+        if method == "initialize":
+            requested = str(params.get("protocolVersion") or "")
+            version = requested if requested in SUPPORTED_PROTOCOL_VERSIONS else DEFAULT_PROTOCOL_VERSION
+            return _ok(req_id, {
+                "protocolVersion": version,
+                "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
+                "instructions": INSTRUCTIONS,
+            })
 
-    if name == "paladin_synthesize":
-        # 完整闭环: generate → validate → repair → retry → save → load → learn
-        from datetime import datetime
-        from paladin.core.codegen import CodeGenerator
-        from paladin.orchestration.commander.protocol import MetaAction
-        from paladin.core.validator import validate_tool
-        from paladin.core.repair import repair_tool
-        from paladin.core.loader import ToolLoader
-        from paladin.experience_store import get_store
-        from paladin.experience_store import Experience
+        if method in ("notifications/initialized", "notifications/cancelled") or is_notification:
+            return None
 
-        target = args.get("name", "synthesized_tool")
-        desc = args.get("description", "")
-        test_cases = args.get("test_cases", [])
-        max_attempts = int(args.get("max_attempts", 3))
-        adapter = _make_adapter(host_tools=args.get("host_tools") or [])
+        if method == "ping":
+            return _ok(req_id, {})
 
-        meta = MetaAction(action_type="generate_tool", description=desc, target_name=target)
-        gen = CodeGenerator(backend="real" if adapter else "mock", adapter=adapter)
-        code = gen.generate(meta)
+        if method == "tools/list":
+            return _ok(req_id, {"tools": TOOLS})
 
-        history = []
-        report = None
-        for attempt in range(1, max_attempts + 1):
-            report = validate_tool(target, code, test_cases)
-            passed = getattr(report, "all_passed", False)
-            history.append({"attempt": attempt, "passed": passed,
-                            "error": getattr(report, "summary", None)})
-            if passed:
-                break
-            if attempt < max_attempts:
-                rr = repair_tool(target, code, report, adapter=adapter)
-                if rr and getattr(rr, "repaired_code", None):
-                    code = rr.repaired_code
-                    history[-1]["repaired"] = True
+        if method == "tools/call":
+            name = str(params.get("name") or "")
+            arguments = params.get("arguments") or {}
+            if name not in self._tool_names:
+                return _err(req_id, -32602, f"Unknown tool: {name}")
+            if not isinstance(arguments, dict):
+                return _err(req_id, -32602, "arguments must be an object")
+            payload = self.tools.dispatch(name, arguments)
+            is_error = isinstance(payload, dict) and "error" in payload
+            return _ok(req_id, {
+                "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}],
+                "structuredContent": payload,
+                "isError": is_error,
+            })
 
-        tool_dir = os.path.join(_SCRIPT_DIR, "generated_tools")
-        saved = None
-        loaded = False
+        return _err(req_id, -32601, f"Method not found: {method}")
+
+
+def _write(stdout: TextIO, msg: Dict[str, Any]) -> None:
+    stdout.write(json.dumps(msg, ensure_ascii=False) + "\n")
+    stdout.flush()
+
+
+def serve(server: PaladinGateServer, stdin: TextIO, stdout: TextIO) -> None:
+    """逐行读 JSON-RPC 请求并写回响应；坏 JSON 回 -32700 而不崩。"""
+    for line in stdin:
+        line = line.strip()
+        if not line:
+            continue
         try:
-            saved = str(CodeGenerator(backend="mock").save_to_file(code, target, directory=tool_dir))
-        except Exception as e:
-            saved = f"save_error: {e}"
-        try:
-            loader = ToolLoader(tool_dir=tool_dir)
-            loader.clear_cache()
-            loaded = loader.load_tool(target) is not None
-        except Exception as e:
-            loaded = False
-
-        # 记录经验（无论成败）
-        try:
-            store = get_store()
-            store.add_experience(Experience(
-                problem_signature=f"synth_{target}",
-                tool_name=target,
-                original_code="",
-                repaired_code=code,
-                error_type="" if history[-1]["passed"] else "synth_failed",
-                error_message="" if history[-1]["passed"] else history[-1].get("error", ""),
-                timestamp=datetime.now().isoformat(),
-                success=history[-1]["passed"],
-            ))
-        except Exception:
-            pass
-
-        return {"ok": history[-1]["passed"], "tool": target, "tool_path": saved,
-                "loaded": loaded, "history": history, "final_code": code[:4000]}
-
-    return {"ok": False, "error": f"未知工具: {name}"}
+            req = json.loads(line)
+        except json.JSONDecodeError:
+            _write(stdout, _err(None, -32700, "Parse error"))
+            continue
+        resp = server.handle(req)
+        if resp is not None:
+            _write(stdout, resp)
 
 
-# ── stdio JSON-RPC 协议 ─────────────────────────
-def read_json():
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    return json.loads(line)
-
-
-def send_json(obj):
-    sys.stdout.write(json.dumps(obj) + "\n")
-    sys.stdout.flush()
-
-
-def handle_request(req):
-    method = req.get("method", "")
-    rid = req.get("id")
-    if method == "initialize":
-        return {"jsonrpc": "2.0", "id": rid, "result": {"serverInfo": SERVER_INFO}}
-    if method == "tools/list":
-        return {"jsonrpc": "2.0", "id": rid, "result": {"tools": _tools_list()}}
-    if method == "tools/call":
-        params = req.get("params", {})
-        try:
-            result = _call_tool(params.get("name", ""), params.get("arguments", {}))
-            # 安全序列化：dict→尝试json，否则 str 兜底
-            if isinstance(result, dict):
-                try:
-                    text = json.dumps(result, ensure_ascii=False)
-                except (TypeError, ValueError):
-                    text = json.dumps({k: str(v) for k, v in result.items()}, ensure_ascii=False)
-            else:
-                text = str(result)
-            return {"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": text}]}}
-        except Exception as e:
-            return {"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": f"ERROR: {e}\n{traceback.format_exc()[:800]}"}]}}
-    return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": f"Method not found: {method}"}}
-
-
-def main():
-    while True:
-        try:
-            req = read_json()
-            if req is None:
-                break
-            resp = handle_request(req)
-            if resp:
-                send_json(resp)
-        except Exception as e:
-            send_json({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(e)}})
+def main(argv: Optional[list] = None) -> int:
+    parser = argparse.ArgumentParser(description="Paladin v2.0 MCP gate server (stdio)")
+    parser.add_argument("--store", default=None, help="经验胶囊目录（默认 ~/.paladin/capsules 或 PALADIN_CAPSULE_DIR）")
+    parser.add_argument("--cwd", default=None, help="verify_code 的允许路径根目录（默认当前 cwd）")
+    args = parser.parse_args(argv)
+    server = PaladinGateServer(store_dir=args.store, cwd=args.cwd)
+    serve(server, sys.stdin, sys.stdout)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
